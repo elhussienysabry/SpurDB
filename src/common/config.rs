@@ -55,6 +55,8 @@ pub struct Config {
 pub struct ServerConfig {
     /// `SPURDB_WRITER_HOST`
     pub addr: String,
+    /// `SPURDB_GRPC_ADDR`: `off` disables the OTLP/gRPC listener.
+    pub grpc_addr: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -184,6 +186,7 @@ impl Config {
         Ok(Self {
             server: ServerConfig {
                 addr: string("SPURDB_WRITER_HOST", "0.0.0.0:4318"),
+                grpc_addr: grpc_addr(),
             },
             batch: BatchTuning {
                 writer_threads: writer_thread_count()?,
@@ -218,9 +221,10 @@ impl Config {
     /// One-line startup summary.
     pub fn summary(&self) -> String {
         format!(
-            "addr={} out={} batch={}ms/{}B compression={:?} \
+            "addr={} grpc={} out={} batch={}ms/{}B compression={:?} \
              max_body={} rate_limit={}/s burst {} otlp={} multipart={}",
             self.server.addr,
+            self.server.grpc_addr.as_deref().unwrap_or("off"),
             self.sink.table.url(),
             self.batch.max_delay.as_millis(),
             self.batch.max_bytes,
@@ -822,6 +826,15 @@ pub(crate) fn string(var: &'static str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
+fn grpc_addr() -> Option<String> {
+    const VAR: &str = "SPURDB_GRPC_ADDR";
+    match std::env::var(VAR).ok().as_deref().map(str::trim) {
+        None | Some("") => Some("0.0.0.0:4317".to_string()),
+        Some("off") => None,
+        Some(addr) => Some(addr.to_string()),
+    }
+}
+
 #[cfg(feature = "duckdb-engine")]
 pub(crate) fn parse_or_zero(var: &'static str, default: u64) -> Result<u64, ConfigError> {
     let raw = string(var, &default.to_string());
@@ -1000,6 +1013,7 @@ mod tests {
         let _guard = ENV_LOCK.lock().unwrap();
         const ALL: &[&str] = &[
             "SPURDB_WRITER_HOST",
+            "SPURDB_GRPC_ADDR",
             "SPURDB_WRITER_NUM_THREADS",
             "SPURDB_TRACE_TABLE_SCHEMA_VERSION",
             "SPURDB_TABLE_FORMAT",
@@ -1167,6 +1181,7 @@ mod tests {
         with_env(&[], || {
             let c = Config::from_env(&storage()).expect("defaults should be valid");
             assert_eq!(c.server.addr, "0.0.0.0:4318");
+            assert_eq!(c.server.grpc_addr.as_deref(), Some("0.0.0.0:4317"));
             assert_eq!(c.batch.max_delay, Duration::from_millis(250));
             assert_eq!(c.batch.max_bytes, 128 * 1024 * 1024);
             assert_eq!(
@@ -1182,6 +1197,25 @@ mod tests {
             assert_eq!(r.burst, default.burst);
             assert_eq!(c.telemetry.otlp_endpoint, None);
         });
+    }
+
+    #[test]
+    fn grpc_address_defaults_on_and_accepts_an_override_or_off() {
+        for (value, want) in [
+            (None, Some("0.0.0.0:4317")),
+            (Some(""), Some("0.0.0.0:4317")),
+            (Some(" 127.0.0.1:14317 "), Some("127.0.0.1:14317")),
+            (Some("off"), None),
+        ] {
+            let mut vars = vec![];
+            if let Some(value) = value {
+                vars.push(("SPURDB_GRPC_ADDR", value));
+            }
+            let got = with_env(&vars, || {
+                Config::from_env(&storage()).unwrap().server.grpc_addr
+            });
+            assert_eq!(got.as_deref(), want, "{value:?}");
+        }
     }
 
     #[test]

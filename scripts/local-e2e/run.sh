@@ -17,6 +17,7 @@ PORT=${LOCAL_E2E_PORT:-14318}
 READ_PORT=$((PORT + 1))
 METRICS_PORT=$((PORT + 2))
 REST_PORT=$((PORT + 3))
+GRPC_PORT=$((PORT + 6))
 fail() { echo "FAIL: $*" >&2; [ -z "${W:-}" ] || echo "logs: $W" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || fail "missing $1 — install: $2"; }
 need git "your package manager"; need cargo "https://rustup.rs"; need curl "your package manager"; need python3 "your package manager"
@@ -36,7 +37,7 @@ wait_http() { for _ in $(seq 1 100); do curl -fs -o /dev/null "$1" && return 0; 
 
 # Shared target dir: a binary there may come from another checkout, so always rebuild here.
 cd "$ROOT"
-cargo build -q --no-default-features --features "${LOCAL_E2E_READ_FEATURES:-duckdb-bundled},dashboard" --bin spurdb
+cargo build -q --no-default-features --features "${LOCAL_E2E_READ_FEATURES:-duckdb-bundled},dashboard,grpc" --bin spurdb
 BIN=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')/debug
 
 # Tables go under $STORE/default_db/traces/traces_table.
@@ -60,7 +61,7 @@ esac
 
 # A 200 means the rows are durable. Parquet reads them at once; Iceberg
 # (ack-on-write by default) must show them within one commit interval (500 ms here).
-env SPURDB_WRITER_HOST="127.0.0.1:$PORT" \
+env SPURDB_WRITER_HOST="127.0.0.1:$PORT" SPURDB_GRPC_ADDR="127.0.0.1:$GRPC_PORT" \
   "${SINK_ENV[@]}" "$BIN/spurdb" start-server --storage-path "$STORE" --services writer > "$W/server.log" 2>&1 &
 PIDS+=($!)
 wait_http "http://127.0.0.1:$PORT/health"

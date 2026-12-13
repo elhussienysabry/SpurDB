@@ -49,7 +49,7 @@ ENV HOME=/tmp \
 USER 10001
 # With an object-store path the default SQLite catalog file goes in the working directory.
 WORKDIR /data
-EXPOSE 4318 8815 8080 9464 9465
+EXPOSE 4317 4318 8815 8080 9464 9465
 
 # /health needs no credentials, so it is usable as a probe. Docker's HEALTHCHECK
 # is advisory; Kubernetes uses its own probes.

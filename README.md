@@ -64,10 +64,11 @@ spurdb start-server --storage-path ./spurdb-data > spurdb.log 2>&1 &
 sleep 5
 ```
 
-**3. Load 100 sample agent traces.**
+**3. Load 100 sample agent traces.** The traces are queryable about three seconds after the command exits, so the `sleep` waits for them before the next step:
 
 ```bash
 spurdb load-sample-traces
+sleep 5
 ```
 
 **4. Query them with SQL.** The pip command in step 1 already installed the Python client. If you installed SpurDB with Cargo, set up the client before running this example:

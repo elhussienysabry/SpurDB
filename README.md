@@ -2,8 +2,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/spurdb-wordmark-dark.svg">
-  <img alt="SpurDB" src="docs/brand/spurdb-wordmark-light.svg" width="400">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/onehouseinc/SpurDB/main/docs/brand/spurdb-wordmark-dark.svg">
+  <img alt="SpurDB" src="https://raw.githubusercontent.com/onehouseinc/SpurDB/main/docs/brand/spurdb-wordmark-light.svg" width="400">
 </picture>
 
 # SpurDB: An open-source database on object storage for AI agents
@@ -24,7 +24,7 @@ SpurDB is an open-source database for the data AI agents produce and consume. It
 
 Other engines and tools read the same tables directly from storage. The components SpurDB implements are orange in this diagram:
 
-![SpurDB architecture: the writer stores OpenTelemetry traces as Iceberg tables on object storage, and query service instances, other engines and training tools read the same tables](docs/images/architecture.svg)
+![SpurDB architecture: the writer stores OpenTelemetry traces as Iceberg tables on object storage, and query service instances, other engines and training tools read the same tables](https://raw.githubusercontent.com/onehouseinc/SpurDB/main/docs/images/architecture.svg)
 
 ## Why SpurDB
 
@@ -34,9 +34,9 @@ Improving an agent is data science on its traces. Engineers read traces to debug
 | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A trace store that keeps data on its query nodes has to expire history with TTLs to make it fit.                                 | Traces are Parquet files in an Iceberg table on object storage such as Amazon S3. Storage is low-cost and scales with trace volume, so you can retain large execution histories without relying on aggressive TTLs.                                                                                                                                                                |
 | Debugging, evals and training each read traces with a different tool, so teams keep one export per use and the copies can drift. | The query service answers SQL for ADBC and JDBC clients. Apache Spark, Apache Flink, Trino and Presto, as well as Databricks, Snowflake and BigQuery through their supported format integrations, read the same tables directly, given compatible catalog and storage access.                                                                                                      |
-| Spans carry full prompts, outputs and tool results, so trace volume is large.                                                    | One four-vCPU writer averaged 1.078 GB/s and 343,145 spans/sec writing Iceberg to S3 in the [writer benchmarks](docs/benchmarks.md#trace-writer-benchmarks), measured as uncompressed OTLP/protobuf bytes of acknowledged writes. The writer scales with the number of cores.                                                                                                      |
+| Spans carry full prompts, outputs and tool results, so trace volume is large.                                                    | One four-vCPU writer averaged 1.078 GB/s and 343,145 spans/sec writing Iceberg to S3 in the [writer benchmarks](https://github.com/onehouseinc/SpurDB/blob/main/docs/benchmarks.md#trace-writer-benchmarks), measured as uncompressed OTLP/protobuf bytes of acknowledged writes. The writer scales with the number of cores.                                                                                                      |
 | Acknowledging a write before it is durable risks losing it, and a separate write-ahead log writes every byte twice.              | By default the writer acknowledges a request after its data files and recovery markers are written to storage. Object storage is the write-ahead log, and the Iceberg snapshot commit that follows references the same files in place.                                                                                                                                             |
-| Bulk reads for evals and training compete with writes when both run on the same nodes.                                           | The writer and the query service can run on separate nodes that share only storage and the catalog, so you add query replicas, or use Spark and Trino, without touching the writer. In the [query benchmarks](docs/benchmarks.md#trace-query-benchmarks), a four-vCPU query node returned one trace from a 250 GB table in a warm median of 565 ms.                                |
+| Bulk reads for evals and training compete with writes when both run on the same nodes.                                           | The writer and the query service can run on separate nodes that share only storage and the catalog, so you add query replicas, or use Spark and Trino, without touching the writer. In the [query benchmarks](https://github.com/onehouseinc/SpurDB/blob/main/docs/benchmarks.md#trace-query-benchmarks), a four-vCPU query node returned one trace from a 250 GB table in a warm median of 565 ms.                                |
 | Instrumentation written against one store's SDK has to be redone to move to another store.                                       | Any OpenTelemetry exporter that sends OTLP/HTTP, as protobuf or JSON, can write to SpurDB. The writer fills model, token usage, user and session columns from the OpenTelemetry semantic conventions and the attributes of other supported SDKs, and it keeps the remaining span attributes in a map you can query.                                                                                            |
 | Trying a store on a laptop and running it in production often need two different setups.                                         | On a laptop, `spurdb start-server` runs the writer, the query service and the UI in one process, with tables on local disk and without Docker. For production, the repository's `Dockerfile` builds an image of the same binary that you [deploy on a Linux server](#deploy-with-docker) or on Kubernetes, with the writer and the query service together or as separate services. |
 
@@ -103,7 +103,7 @@ user_id  traces  spans  failed_traces
 
 Then open <http://127.0.0.1:8080> to browse the same traces in the UI. This is one of `bob`'s failed refunds, with the failing tool call selected:
 
-![SpurDB UI showing the refund trace's span tree, with the failing tool span's input, output, span attributes and exception event](docs/images/dashboard-trace.png)
+![SpurDB UI showing the refund trace's span tree, with the failing tool span's input, output, span attributes and exception event](https://raw.githubusercontent.com/onehouseinc/SpurDB/main/docs/images/dashboard-trace.png)
 
 Stop the server with `kill %1`, which ends this terminal's background job. The traces stay in `./spurdb-data` for the next start. From here, [connect your own agents](#connect-your-own-agents) or try [more queries](#query-with-sql).
 
@@ -137,14 +137,14 @@ Configuration names call the UI `dashboard`. None of these listeners has authent
 
 **Where the data goes.** Traces are stored as an Iceberg table in `./spurdb-data/default_db/traces/traces_table`, with its SQLite catalog at `./spurdb-data/catalog.db`. The query service also creates `./spurdb-read-cache` in the current directory, which is safe to delete while the server is stopped. Restart with the same `--storage-path` to keep your data.
 
-**Object storage.** Pass a bucket URL as the storage path. Storage credentials come from the provider's standard SDK environment variables or workload identity, such as an IAM role on AWS. With an object-store path, the default SQLite catalog file is `./spurdb-catalog.db` in the server's working directory; keep it on persistent storage, or use an AWS Glue or REST catalog. See [data storage](docs/storage-and-data-models.md#data-storage) for catalogs, partitioning and the plain Parquet format.
+**Object storage.** Pass a bucket URL as the storage path. Storage credentials come from the provider's standard SDK environment variables or workload identity, such as an IAM role on AWS. With an object-store path, the default SQLite catalog file is `./spurdb-catalog.db` in the server's working directory; keep it on persistent storage, or use an AWS Glue or REST catalog. See [data storage](https://github.com/onehouseinc/SpurDB/blob/main/docs/storage-and-data-models.md#data-storage) for catalogs, partitioning and the plain Parquet format.
 
 ```bash
 export AWS_REGION=us-west-2
 spurdb start-server --storage-path s3://my-bucket/spurdb
 ```
 
-**Separate writer and query service.** `--services writer` runs writes only, and `--services query_service` runs the query service with the UI. Both processes need the same storage path and catalog. See [server modes](docs/configurations.md#server-modes).
+**Separate writer and query service.** `--services writer` runs writes only, and `--services query_service` runs the query service with the UI. Both processes need the same storage path and catalog. See [server modes](https://github.com/onehouseinc/SpurDB/blob/main/docs/configurations.md#server-modes).
 
 **Ports already in use.** If a port is taken, for example by an OpenTelemetry Collector on `4318`, the server exits with `Address already in use`. Stop the other process, or move SpurDB's listeners by prefixing the start command with new addresses from the table above. Then use the new ports in the other commands: `--url` for `load-sample-traces`, the `grpc://` address in the SQL examples, and the UI address in the browser. For example, to move the writer:
 
@@ -162,7 +162,7 @@ spurdb load-sample-traces
 
 The traces come from two services, `acme-support-agent` and `acme-docs-assistant`, serving seven users (`alice` to `grace`). `bob`'s refund requests fail with a tool timeout, which gives you errors to look for. Their timestamps fall inside the UI's default 24-hour range.
 
-Run the command once: a second run stores every span twice. `--seed 2` adds a distinct set instead, `--num-traces` changes the amount (1 to 10000), and `--url` targets another writer. To load your own OTLP/JSON files, use `scripts/local-dashboard/upload.sh` from the [local development stack](CONTRIBUTING.md#local-development-stack).
+Run the command once: a second run stores every span twice. `--seed 2` adds a distinct set instead, `--num-traces` changes the amount (1 to 10000), and `--url` targets another writer. To load your own OTLP/JSON files, use `scripts/local-dashboard/upload.sh` from the [local development stack](https://github.com/onehouseinc/SpurDB/blob/main/CONTRIBUTING.md#local-development-stack).
 
 ### Connect your own agents
 
@@ -221,13 +221,13 @@ with tracer.start_as_current_span("invoke_agent my-agent") as agent:
 provider.shutdown()
 ```
 
-**What SpurDB reads from a span.** SpurDB stores the script's two spans under the service `my-agent` with the types `AGENT` and `GENERATION`, and the LLM span carries the model `gpt-4o` with 120 input and 45 output tokens. The writer fills the model, token usage, input, output, user and session columns from the OpenTelemetry semantic conventions (`gen_ai.*`, `user.id`, `session.id`). It also recognizes attributes emitted by the Vercel AI SDK, OpenInference, OpenLLMetry, Genkit, Google ADK, LiveKit, MLflow and Pydantic AI. `user_id` and `session_id` are read from each span, so set them on every span you want to filter by user or session. Span attributes that are not mapped to a column stay queryable in the `attributes` map, and resource and scope attributes keep their own maps. The [trace table schema](docs/storage-and-data-models.md#trace-table-schema) lists each column and the attributes it reads.
+**What SpurDB reads from a span.** SpurDB stores the script's two spans under the service `my-agent` with the types `AGENT` and `GENERATION`, and the LLM span carries the model `gpt-4o` with 120 input and 45 output tokens. The writer fills the model, token usage, input, output, user and session columns from the OpenTelemetry semantic conventions (`gen_ai.*`, `user.id`, `session.id`). It also recognizes attributes emitted by the Vercel AI SDK, OpenInference, OpenLLMetry, Genkit, Google ADK, LiveKit, MLflow and Pydantic AI. `user_id` and `session_id` are read from each span, so set them on every span you want to filter by user or session. Span attributes that are not mapped to a column stay queryable in the `attributes` map, and resource and scope attributes keep their own maps. The [trace table schema](https://github.com/onehouseinc/SpurDB/blob/main/docs/storage-and-data-models.md#trace-table-schema) lists each column and the attributes it reads.
 
 **Protocols.** SpurDB accepts these OTLP protocols, and it also accepts requests compressed with gzip (`OTEL_EXPORTER_OTLP_COMPRESSION=gzip`):
 
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | Supported | Notes |
 |---|---|---|
-| `http/protobuf` | Yes, recommended | Sent as `application/x-protobuf`. Smaller requests that are cheaper to decode than JSON. It is the OTLP default and what the [benchmarks](docs/benchmarks.md) use. |
+| `http/protobuf` | Yes, recommended | Sent as `application/x-protobuf`. Smaller requests that are cheaper to decode than JSON. It is the OTLP default and what the [benchmarks](https://github.com/onehouseinc/SpurDB/blob/main/docs/benchmarks.md) use. |
 | `http/json` | Yes | Sent as `application/json`. Easier to read when debugging or writing requests by hand. |
 | `grpc` | No | SpurDB has no OTLP/gRPC listener. Use `http/protobuf`. |
 
@@ -316,7 +316,7 @@ acme-docs-assistant agent-7f9c us-west-2  production @acme/docs-assistant    doc
  acme-support-agent agent-7f9c us-west-2  production   acme.support_agent support
 ```
 
-**Tables and allowed SQL.** Two tables are queryable: `traces_latest` has one row per span, and `traces` has every stored write. The columns are listed in [docs/storage-and-data-models.md](docs/storage-and-data-models.md#trace-table-schema). `attributes`, `resource_attributes` and `scope_attributes` expose the span, resource and scope maps and are read with subscripts such as `attributes['http.response.status_code']`; `events` is JSON text, read with `json_extract_string` and `json_array_length`. Only `SELECT` and `EXPLAIN` are accepted, with a fixed set of SQL functions; others are rejected with `function not allowed`.
+**Tables and allowed SQL.** Two tables are queryable: `traces_latest` has one row per span, and `traces` has every stored write. The columns are listed in [docs/storage-and-data-models.md](https://github.com/onehouseinc/SpurDB/blob/main/docs/storage-and-data-models.md#trace-table-schema). `attributes`, `resource_attributes` and `scope_attributes` expose the span, resource and scope maps and are read with subscripts such as `attributes['http.response.status_code']`; `events` is JSON text, read with `json_extract_string` and `json_array_length`. Only `SELECT` and `EXPLAIN` are accepted, with a fixed set of SQL functions; others are rejected with `function not allowed`.
 
 **JDBC.** Tools such as DBeaver connect with Apache Arrow's Flight SQL JDBC driver at `jdbc:arrow-flight-sql://127.0.0.1:8815?useEncryption=false`.
 
@@ -336,7 +336,7 @@ The UI opens on the Traces page with no sign-in. With the sample traces loaded:
 - **Sessions** and **Users:** 61 conversations and 7 users (`alice`, `bob`, `carol`, `dave`, `erin`, `frank`, `grace`), with token usage and cost. Click a session to see its traces.
 - **Dashboard:** 100 traces, 994 observations, p95 latency, 8% of traces with errors (one failed refund per round), traces and errors per hour, latency by model, and cost by model.
 
-Costs are estimates from the built-in model price list and are marked `est.`. The total reads `≥` because the embedding model has no listed price. Every page shows the last 24 hours by default; choose **7d** or **custom** for older traces. The UI has no sign-in; for deployments, see [access](docs/configurations.md#access).
+Costs are estimates from the built-in model price list and are marked `est.`. The total reads `≥` because the embedding model has no listed price. Every page shows the last 24 hours by default; choose **7d** or **custom** for older traces. The UI has no sign-in; for deployments, see [access](https://github.com/onehouseinc/SpurDB/blob/main/docs/configurations.md#access).
 
 ## Benchmarks
 
@@ -357,7 +357,7 @@ Costs are estimates from the built-in model price list and are marked `est.`. Th
 | Warm single-client median latency, input, output and four metadata fields | 167 ms | 515 ms |
 | Compressed Parquet in the selected day partition | about 1.7 GB | about 9 GB |
 
-**Scaling.** Run query services on separate nodes and add replicas, or use engines such as Spark and Trino, to scale reads independently of the writer. Readers share access to the stored data and, for Iceberg, its catalog, as the [architecture diagram](#what-is-spurdb) shows. [docs/benchmarks.md](docs/benchmarks.md) has the setup, measurement windows and limitations behind these numbers.
+**Scaling.** Run query services on separate nodes and add replicas, or use engines such as Spark and Trino, to scale reads independently of the writer. Readers share access to the stored data and, for Iceberg, its catalog, as the [architecture diagram](#what-is-spurdb) shows. [docs/benchmarks.md](https://github.com/onehouseinc/SpurDB/blob/main/docs/benchmarks.md) has the setup, measurement windows and limitations behind these numbers.
 
 ## Build and deploy
 
@@ -407,7 +407,7 @@ npm --prefix dashboard run build
 cargo install --path . --locked
 ```
 
-**SQL client.** The [SQL examples](#query-with-sql) need the Python ADBC driver. Create the Python environment in step 4 of the [Quickstart](#quickstart), or install uv with the commands below and use the uv form of the `spurdb_sql` function. Then continue from step 2 of the [Quickstart](#quickstart). To work on SpurDB itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
+**SQL client.** The [SQL examples](#query-with-sql) need the Python ADBC driver. Create the Python environment in step 4 of the [Quickstart](#quickstart), or install uv with the commands below and use the uv form of the `spurdb_sql` function. Then continue from step 2 of the [Quickstart](#quickstart). To work on SpurDB itself, see [CONTRIBUTING.md](https://github.com/onehouseinc/SpurDB/blob/main/CONTRIBUTING.md).
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -430,28 +430,28 @@ Run it with the three service ports published and a volume for the tables. The i
 docker run --rm -p 4318:4318 -p 8815:8815 -p 8080:8080 -v spurdb-data:/data spurdb
 ```
 
-To store tables in object storage, replace the default command with `start-server --storage-path s3://my-bucket/spurdb`, pass the storage credentials to the container, and configure the Iceberg catalog: AWS Glue, a REST catalog, or a SQLite file on a mounted volume set with `SPURDB_ICEBERG_CATALOG_URI`. Without one, the default SQLite catalog file is `/data/spurdb-catalog.db` in the container, so mount a volume at `/data`: if that file is lost, the data files in the bucket are no longer in any table. See [Iceberg catalog and commits](docs/configurations.md#iceberg-catalog-and-commits).
+To store tables in object storage, replace the default command with `start-server --storage-path s3://my-bucket/spurdb`, pass the storage credentials to the container, and configure the Iceberg catalog: AWS Glue, a REST catalog, or a SQLite file on a mounted volume set with `SPURDB_ICEBERG_CATALOG_URI`. Without one, the default SQLite catalog file is `/data/spurdb-catalog.db` in the container, so mount a volume at `/data`: if that file is lost, the data files in the bucket are no longer in any table. See [Iceberg catalog and commits](https://github.com/onehouseinc/SpurDB/blob/main/docs/configurations.md#iceberg-catalog-and-commits).
 
-**Kubernetes.** The manifests in `deploy/k8s/` use the same image: `spurdb.yaml` runs all services in one pod, and `spurdb-writer.yaml` with `spurdb-query-service.yaml` run the writer and the query service as separate deployments on shared storage and a shared catalog. See [Kubernetes manifests](docs/configurations.md#kubernetes-manifests). SpurDB has no authentication, so restrict access with a NetworkPolicy or a private Service.
+**Kubernetes.** The manifests in `deploy/k8s/` use the same image: `spurdb.yaml` runs all services in one pod, and `spurdb-writer.yaml` with `spurdb-query-service.yaml` run the writer and the query service as separate deployments on shared storage and a shared catalog. See [Kubernetes manifests](https://github.com/onehouseinc/SpurDB/blob/main/docs/configurations.md#kubernetes-manifests). SpurDB has no authentication, so restrict access with a NetworkPolicy or a private Service.
 
 ## Current limits
 
-- **No authentication.** The write endpoint, the SQL endpoint and the UI need no credentials, and every caller can read every trace. Restrict who can reach them at the network; see [access](docs/configurations.md#access).
+- **No authentication.** The write endpoint, the SQL endpoint and the UI need no credentials, and every caller can read every trace. Restrict who can reach them at the network; see [access](https://github.com/onehouseinc/SpurDB/blob/main/docs/configurations.md#access).
 - **Traces only.** SpurDB answers OTLP metrics and logs exports with `501`, and it has no OTLP/gRPC listener.
 - **No compaction.** SpurDB does not yet compact the files it writes: each flush adds new Parquet files, so a long-lived Iceberg table needs periodic compaction by an engine with Iceberg maintenance support, such as Spark.
 - **Read-only SQL.** The query service accepts `SELECT` and `EXPLAIN` with a fixed set of functions.
-- **Some OTLP fields are not stored**, including span links and span kind. See [trace table attributes](docs/storage-and-data-models.md#trace-table-attributes).
+- **Some OTLP fields are not stored**, including span links and span kind. See [trace table attributes](https://github.com/onehouseinc/SpurDB/blob/main/docs/storage-and-data-models.md#trace-table-attributes).
 
 ## Docs
 
-- [configurations.md](docs/configurations.md): service configuration reference
-- [storage-and-data-models.md](docs/storage-and-data-models.md): where traces are stored (Iceberg or Parquet, catalogs, partitions), traces and spans, the trace table columns and attribute mappings
-- [benchmarks.md](docs/benchmarks.md): writer and query results, setup and methodology
+- [configurations.md](https://github.com/onehouseinc/SpurDB/blob/main/docs/configurations.md): service configuration reference
+- [storage-and-data-models.md](https://github.com/onehouseinc/SpurDB/blob/main/docs/storage-and-data-models.md): where traces are stored (Iceberg or Parquet, catalogs, partitions), traces and spans, the trace table columns and attribute mappings
+- [benchmarks.md](https://github.com/onehouseinc/SpurDB/blob/main/docs/benchmarks.md): writer and query results, setup and methodology
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for when to open an issue, development setup, the checks to run, and the commit and pull request conventions.
+See [CONTRIBUTING.md](https://github.com/onehouseinc/SpurDB/blob/main/CONTRIBUTING.md) for when to open an issue, development setup, the checks to run, and the commit and pull request conventions.
 
 ## License
 
-Apache License 2.0. See [LICENSE.txt](LICENSE.txt).
+Apache License 2.0. See [LICENSE.txt](https://github.com/onehouseinc/SpurDB/blob/main/LICENSE.txt).

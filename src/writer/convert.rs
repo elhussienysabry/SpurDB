@@ -732,7 +732,8 @@ fn usage_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, i64> {
         }
     }
 
-    let mut out = HashMap::new();
+    // Map order is random, so aliases are ranked in the read side's `USAGE_INPUT_KEYS` order.
+    let mut found = Vec::new();
     for (k, v) in attrs {
         let Some(rest) = k.strip_prefix("gen_ai.usage.") else {
             continue;
@@ -740,12 +741,20 @@ fn usage_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, i64> {
         let Some(n) = v.as_i64().and_then(|n| normalize_usage(n as f64)) else {
             continue;
         };
-        let name = match rest {
-            "prompt_tokens" => "input",
-            "completion_tokens" => "output",
-            other => other.strip_suffix("_tokens").unwrap_or(other),
+        let (rank, name) = match rest {
+            "prompt_tokens" => (1, "input"),
+            "completion_tokens" => (1, "output"),
+            other => match other.strip_suffix("_tokens") {
+                Some(stem) => (2, stem),
+                None => (0, other),
+            },
         };
-        out.insert(name.to_string(), n);
+        found.push((rank, name, n));
+    }
+    found.sort_unstable();
+    let mut out = HashMap::new();
+    for (_, name, n) in found {
+        out.entry(name.to_string()).or_insert(n);
     }
     out
 }

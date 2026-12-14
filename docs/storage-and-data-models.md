@@ -118,7 +118,7 @@ SpurDB maintains schema versions for the trace table. The current build supports
 | `prompt_version` | — | int64 | `trace.observation.prompt.version`, else `trace.prompt.version` |
 | `provided_cost_details` | — | json | Numeric fields from the `trace.observation.cost_details` JSON object; non-numeric values are dropped and negative numbers are retained |
 | `provided_model_name` | — | string | `trace.observation.model.name`, `gen_ai.response.model`, `ai.model.id`, `gen_ai.request.model`, `llm.response.model`, `llm.model_name` or `model` |
-| `provided_usage_details` | — | json | Non-negative numeric fields from the `trace.observation.usage_details` JSON object, retaining its keys and truncating to int64; otherwise normalized `gen_ai.usage.<k>` attributes. A valid explicit object suppresses fallback, even when empty |
+| `provided_usage_details` | — | json | Non-negative numeric fields from the `trace.observation.usage_details` JSON object, retaining its keys and truncating to int64; otherwise normalized `gen_ai.usage.<k>` attributes: `prompt_tokens` becomes `input`, `completion_tokens` becomes `output`, and any other `<k>_tokens` becomes `<k>`. When several attributes normalize to one key, the first valid value of `<k>`, then `prompt_tokens` or `completion_tokens`, then `<k>_tokens` is stored. A valid explicit object suppresses fallback, even when empty |
 | `release` | — | string | `trace.release` |
 | `scope_name` | — | string | OTLP instrumentation scope name |
 | `scope_version` | — | string | OTLP instrumentation scope version |

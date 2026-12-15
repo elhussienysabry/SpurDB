@@ -738,7 +738,7 @@ fn usage_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, i64> {
         let Some(rest) = k.strip_prefix("gen_ai.usage.") else {
             continue;
         };
-        let Some(n) = v.as_i64().and_then(|n| normalize_usage(n as f64)) else {
+        let Some(n) = usage_count(v) else {
             continue;
         };
         let (rank, name) = match rest {
@@ -761,6 +761,13 @@ fn usage_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, i64> {
 
 fn normalize_usage(v: f64) -> Option<i64> {
     (v.is_finite() && v >= 0.0).then_some(v as i64)
+}
+
+fn usage_count(v: &AnyValue) -> Option<i64> {
+    match v {
+        AnyValue::Double(d) => normalize_usage(*d),
+        other => other.as_i64().filter(|n| *n >= 0),
+    }
 }
 
 fn cost_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, f64> {

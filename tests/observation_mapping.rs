@@ -391,6 +391,19 @@ fn span_events_fill_only_the_missing_side_and_lose_to_attributes() {
 }
 
 #[test]
+fn an_event_attribute_cannot_overwrite_the_event_name() {
+    let mut sp = span(&[]);
+    sp.events = vec![event(
+        "gen_ai.user.message",
+        &[("event.name", s("spoofed")), ("content", s("why?"))],
+    )];
+
+    let input = json(io(&sp).0);
+    assert_eq!(input[0]["event.name"], "gen_ai.user.message");
+    assert_eq!(input[0]["content"], "why?");
+}
+
+#[test]
 fn non_message_span_events_do_not_fill_input_or_output() {
     let mut sp = span(&[]);
     sp.events = vec![event("retry", &[("attempt", AnyValue::Int(2))])];

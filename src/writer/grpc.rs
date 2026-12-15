@@ -1,4 +1,4 @@
-// Copyright 2026 Onehouse Inc.
+// Copyright 2026 Onehouse, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
 //! OTLP/gRPC `TraceService/Export`: same limits, conversion and durable ack as HTTP.

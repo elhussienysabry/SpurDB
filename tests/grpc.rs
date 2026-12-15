@@ -1,4 +1,4 @@
-// Copyright 2026 Onehouse Inc.
+// Copyright 2026 Onehouse, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
 //! OTLP/gRPC export over a real listener: rows, limits, statuses and shutdown.

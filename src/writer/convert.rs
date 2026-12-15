@@ -256,8 +256,10 @@ pub fn convert_into<O: RowOut>(span: &Span, written_at_micros: i64, out: &mut O)
 
     let (input, output) = input_output(span);
     for (col, value) in [(col::INPUT, input), (col::OUTPUT, output)] {
-        if let Some(value) = value {
-            out.set_string(col, payload_string(value));
+        match value {
+            Some(Payload::Str(s)) => out.set_str(col, s),
+            Some(Payload::Json(v)) => out.set_string(col, payload_string(v)),
+            None => {}
         }
     }
     let metadata = metadata_map(&span.attributes);
@@ -739,29 +741,34 @@ fn usage_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, i64> {
         }
     }
 
-    let mut out = HashMap::new();
+    // Map order is random, so aliases are ranked in the read side's `USAGE_INPUT_KEYS` order.
+    let mut found = Vec::new();
     for (k, v) in attrs {
         let Some(rest) = k.strip_prefix("gen_ai.usage.") else {
             continue;
         };
-        let Some(n) = v.as_i64().and_then(|n| normalize_usage(n as f64)) else {
+        let Some(n) = usage_count(v) else {
             continue;
         };
-        let name = match rest {
-            "prompt_tokens" => "input",
-            "completion_tokens" => "output",
-            other => other.strip_suffix("_tokens").unwrap_or(other),
+        let (rank, name) = match rest {
+            "prompt_tokens" => (1, "input"),
+            "completion_tokens" => (1, "output"),
+            other => match other.strip_suffix("_tokens") {
+                Some(stem) => (2, stem),
+                None => (0, other),
+            },
         };
-        out.insert(name.to_string(), n);
+        found.push((rank, name, n));
+    }
+    found.sort_unstable();
+    let mut out = HashMap::new();
+    for (_, name, n) in found {
+        out.entry(name.to_string()).or_insert(n);
     }
     for &(key, name) in OPENINFERENCE_USAGE.iter().chain(CLAUDE_USAGE) {
-        let Some(n) = attr(attrs, key).and_then(AnyValue::as_i64) else {
-            continue;
-        };
-        let Some(n) = normalize_usage(n as f64) else {
-            continue;
-        };
-        out.entry(name.to_string()).or_insert(n);
+        if let Some(n) = attr(attrs, key).and_then(usage_count) {
+            out.entry(name.to_string()).or_insert(n);
+        }
     }
     out
 }
@@ -776,6 +783,13 @@ fn numeric(v: &AnyValue) -> Option<f64> {
         AnyValue::Double(d) => d.is_finite().then_some(*d),
         AnyValue::Str(s) => s.parse::<f64>().ok().filter(|f| f.is_finite()),
         _ => None,
+    }
+}
+
+fn usage_count(v: &AnyValue) -> Option<i64> {
+    match v {
+        AnyValue::Double(d) => normalize_usage(*d),
+        other => other.as_i64().filter(|n| *n >= 0),
     }
 }
 
@@ -851,15 +865,29 @@ fn payload_string(v: serde_json::Value) -> String {
     }
 }
 
-fn input_output(span: &Span) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
-    let explicit = |key| attr(&span.attributes, key).map(AnyValue::to_json);
+/// Borrowed string payloads skip a copy of the largest field in a span.
+enum Payload<'a> {
+    Str(&'a str),
+    Json(serde_json::Value),
+}
+
+fn input_output(span: &Span) -> (Option<Payload<'_>>, Option<Payload<'_>>) {
+    let explicit = |key| {
+        attr(&span.attributes, key).map(|v| match v {
+            AnyValue::Str(s) => Payload::Str(s),
+            other => Payload::Json(other.to_json()),
+        })
+    };
     let input = explicit(OBSERVATION_INPUT);
     let output = explicit(OBSERVATION_OUTPUT);
     if input.is_some() && output.is_some() {
         return (input, output);
     }
     let (sdk_input, sdk_output) = sdk_input_output(span);
-    (input.or(sdk_input), output.or(sdk_output))
+    (
+        input.or(sdk_input.map(Payload::Json)),
+        output.or(sdk_output.map(Payload::Json)),
+    )
 }
 
 fn sdk_input_output(span: &Span) -> (Option<serde_json::Value>, Option<serde_json::Value>) {

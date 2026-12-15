@@ -6,7 +6,9 @@
 use crate::common::error::SinkError;
 use crate::common::schema::{check_schema_version, Kind};
 use arrow::record_batch::RecordBatch;
-use iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
+use iceberg::spec::{
+    NestedField, PartitionSpec, PrimitiveType, Schema, Transform, Type, UnboundPartitionSpec,
+};
 use iceberg::table::Table;
 use iceberg::{Catalog, NamespaceIdent, TableCreation, TableIdent};
 use std::sync::Arc;
@@ -178,21 +180,12 @@ fn iceberg_type(name: &str, kind: Kind, id: i32) -> Type {
     }
 }
 
-pub fn partition_spec(schema: &Schema) -> Result<iceberg::spec::UnboundPartitionSpec, SinkError> {
-    let start_time_id = schema
-        .field_by_name("start_time")
-        .ok_or_else(|| SinkError::Storage("schema has no start_time".into()))?
-        .id;
-    // REST create-table omits an unset spec-id; the Java REST catalog 500s on it.
-    Ok(iceberg::spec::UnboundPartitionSpec::builder()
-        .with_spec_id(0)
-        .add_partition_field(
-            start_time_id,
-            "start_time_day",
-            iceberg::spec::Transform::Day,
-        )
-        .map_err(|e| SinkError::Storage(format!("partition spec: {e}")))?
-        .build())
+pub fn partition_spec(schema: &Schema) -> Result<UnboundPartitionSpec, SinkError> {
+    PartitionSpec::builder(schema.clone())
+        .add_partition_field("start_time", "start_time_day", Transform::Day)
+        .and_then(|builder| builder.build())
+        .map(PartitionSpec::into_unbound)
+        .map_err(|e| SinkError::Storage(format!("partition spec: {e}")))
 }
 
 pub(crate) fn day_partition(day: chrono::NaiveDate) -> iceberg::spec::Struct {
@@ -310,7 +303,7 @@ pub(crate) fn validate_writer_table(
     if fields.len() != 1
         || fields[0].source_id != start_time_id
         || fields[0].name != "start_time_day"
-        || fields[0].transform != iceberg::spec::Transform::Day
+        || fields[0].transform != Transform::Day
     {
         return Err(SinkError::Storage(format!(
             "{} iceberg partition must be day(start_time) named start_time_day",

@@ -360,6 +360,86 @@ fn explicit_usage_and_cost_objects_suppress_new_aliases() {
 }
 
 #[test]
+fn usage_attributes_keep_only_non_negative_finite_counts() {
+    let cases = [
+        (AnyValue::Double(f64::NAN), None),
+        (AnyValue::Double(f64::INFINITY), None),
+        (AnyValue::Double(0.0), Some(0)),
+        (AnyValue::Double(-0.5), None),
+        (AnyValue::Double(3.9), Some(3)),
+        (AnyValue::Int(0), Some(0)),
+        (AnyValue::Int(-1), None),
+        (
+            AnyValue::Int(9_007_199_254_740_993),
+            Some(9_007_199_254_740_993),
+        ),
+        (AnyValue::Str("7".into()), Some(7)),
+    ];
+    for (value, expected) in cases {
+        let mut s = Span {
+            trace_id: "t1".into(),
+            span_id: "s1".into(),
+            ..Default::default()
+        };
+        s.attributes
+            .insert("gen_ai.usage.input_tokens".into(), value.clone());
+        let c = convert(&s, 1_000);
+        let input = match c.record.columns.get("provided_usage_details") {
+            Some(Value::I64Map(usage)) => usage.get("input").copied(),
+            _ => None,
+        };
+        assert_eq!(input, expected, "{value:?}");
+    }
+}
+
+#[test]
+fn colliding_usage_attributes_resolve_in_a_fixed_order() {
+    type Attrs = &'static [(&'static str, i64)];
+    let cases: &[(Attrs, &str, i64)] = &[
+        (&[("input", 9), ("input_tokens", 2)], "input", 9),
+        (&[("prompt_tokens", 12), ("input_tokens", 99)], "input", 12),
+        (
+            &[("input_tokens", 2), ("prompt_tokens", 9), ("input", 5)],
+            "input",
+            5,
+        ),
+        (&[("output", 4), ("completion_tokens", 5)], "output", 4),
+        (
+            &[("completion_tokens", 8), ("output_tokens", 6)],
+            "output",
+            8,
+        ),
+        (&[("total", 7), ("total_tokens", 8)], "total", 7),
+        // A negative count is dropped, so the next name in the order supplies the value.
+        (
+            &[("input", -1), ("prompt_tokens", 4), ("input_tokens", 9)],
+            "input",
+            4,
+        ),
+    ];
+    for (attrs, key, want) in cases {
+        // Each map hashes with its own seed, so repeats cover both iteration orders.
+        for _ in 0..64 {
+            let mut s = Span {
+                trace_id: "t1".into(),
+                span_id: "s1".into(),
+                ..Default::default()
+            };
+            for (name, n) in *attrs {
+                s.attributes
+                    .insert(format!("gen_ai.usage.{name}"), AnyValue::Int(*n));
+            }
+            let c = convert(&s, 1_000);
+            let Some(Value::I64Map(usage)) = c.record.columns.get("provided_usage_details") else {
+                panic!("provided_usage_details missing for {attrs:?}");
+            };
+            assert_eq!(usage.len(), 1, "{attrs:?} -> {usage:?}");
+            assert_eq!(usage.get(*key), Some(want), "{attrs:?}");
+        }
+    }
+}
+
+#[test]
 fn completion_start_time_accepts_rfc3339() {
     let mut s = Span {
         trace_id: "t1".into(),

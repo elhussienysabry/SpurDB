@@ -249,8 +249,10 @@ pub fn convert_into<O: RowOut>(span: &Span, written_at_micros: i64, out: &mut O)
 
     let (input, output) = input_output(span);
     for (col, value) in [(col::INPUT, input), (col::OUTPUT, output)] {
-        if let Some(value) = value {
-            out.set_string(col, payload_string(value));
+        match value {
+            Some(Payload::Str(s)) => out.set_str(col, s),
+            Some(Payload::Json(v)) => out.set_string(col, payload_string(v)),
+            None => {}
         }
     }
     let metadata = metadata_map(&span.attributes);
@@ -836,15 +838,29 @@ fn payload_string(v: serde_json::Value) -> String {
     }
 }
 
-fn input_output(span: &Span) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
-    let explicit = |key| attr(&span.attributes, key).map(AnyValue::to_json);
+/// Borrowed string payloads skip a copy of the largest field in a span.
+enum Payload<'a> {
+    Str(&'a str),
+    Json(serde_json::Value),
+}
+
+fn input_output(span: &Span) -> (Option<Payload<'_>>, Option<Payload<'_>>) {
+    let explicit = |key| {
+        attr(&span.attributes, key).map(|v| match v {
+            AnyValue::Str(s) => Payload::Str(s),
+            other => Payload::Json(other.to_json()),
+        })
+    };
     let input = explicit(OBSERVATION_INPUT);
     let output = explicit(OBSERVATION_OUTPUT);
     if input.is_some() && output.is_some() {
         return (input, output);
     }
     let (sdk_input, sdk_output) = sdk_input_output(span);
-    (input.or(sdk_input), output.or(sdk_output))
+    (
+        input.or(sdk_input.map(Payload::Json)),
+        output.or(sdk_output.map(Payload::Json)),
+    )
 }
 
 fn sdk_input_output(span: &Span) -> (Option<serde_json::Value>, Option<serde_json::Value>) {

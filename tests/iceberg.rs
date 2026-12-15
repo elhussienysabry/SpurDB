@@ -227,7 +227,7 @@ async fn the_configured_codec_reaches_the_data_file() {
 /// The trace ID bloom filter survives the Iceberg writer's own Parquet builder.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_data_file_carries_a_trace_id_bloom_filter() {
-    let mut sink = sink("bloom").await;
+    let mut sink = sink("bloom").await.with_trace_id_bloom_filter(true);
     sink.append(&records(&["s1", "s2"])).expect("append");
     flush_and_publish(&mut sink).await.expect("flush");
 

@@ -49,7 +49,7 @@ Both the writer and query service support external catalogs. Set `SPURDB_ICEBERG
 
 To write plain Parquet files instead of an Iceberg table, set `SPURDB_TABLE_FORMAT=parquet`. Use the same storage path and format for the writer and query service. The writer and the query service both support a local path, Amazon S3 and Google Cloud Storage in either format. See [storage path](configurations.md#storage-path).
 
-New data files carry a Parquet bloom filter on `trace_id`, in both formats. Trace IDs are effectively random, so a file's `min`/`max` statistics cannot skip it for an equality lookup; the bloom filter lets a reader skip row groups that cannot contain the requested trace. The filter is written per row group and adds a small footer cost, not an extra file.
+With `SPURDB_TRACE_ID_BLOOM_FILTER=on`, new data files carry a Parquet bloom filter on `trace_id`, in both formats. It is off by default because the filter adds bytes and encode time to every file. Trace IDs are effectively random, so a file's `min`/`max` statistics cannot skip it for an equality lookup; the bloom filter lets a reader skip row groups that cannot contain the requested trace. The filter is written per row group and adds a small footer cost, not an extra file.
 
 ## Terminology
 

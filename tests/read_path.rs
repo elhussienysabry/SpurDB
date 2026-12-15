@@ -538,6 +538,7 @@ async fn trace_id_bloom_filter_skips_non_matching_row_groups() {
     let properties = spurdb::writer::parquet::trace_writer_properties(
         Compression::UNCOMPRESSED,
         spurdb::common::schema::SchemaVersion::V1,
+        true,
     )
     .into_builder()
     .set_max_row_group_row_count(Some(2))

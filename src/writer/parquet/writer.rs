@@ -31,15 +31,20 @@ pub(crate) fn check_encode_fault() -> Result<(), parquet::errors::ParquetError> 
 pub fn trace_writer_properties(
     compression: Compression,
     version: crate::common::schema::SchemaVersion,
+    trace_id_bloom_filter: bool,
 ) -> WriterProperties {
-    // Trace IDs are effectively random, so a file's min/max bounds cannot skip a trace lookup.
-    // A bloom filter gives the reader a per-row-group membership test instead.
-    let trace_id = ColumnPath::from("trace_id");
-    WriterProperties::builder()
+    let mut builder = WriterProperties::builder()
         .set_compression(compression)
-        .set_dictionary_enabled(true)
-        .set_column_bloom_filter_enabled(trace_id.clone(), true)
-        .set_column_bloom_filter_fpp(trace_id, 0.01)
+        .set_dictionary_enabled(true);
+    if trace_id_bloom_filter {
+        // Trace IDs are effectively random, so a file's min/max bounds cannot skip a trace lookup.
+        // A bloom filter gives the reader a per-row-group membership test instead.
+        let trace_id = ColumnPath::from("trace_id");
+        builder = builder
+            .set_column_bloom_filter_enabled(trace_id.clone(), true)
+            .set_column_bloom_filter_fpp(trace_id, 0.01);
+    }
+    builder
         .set_key_value_metadata(Some(vec![parquet::file::metadata::KeyValue::new(
             crate::common::schema::VERSION_METADATA_KEY.to_string(),
             Some(version.as_str().to_string()),
@@ -51,11 +56,15 @@ pub fn encode_traces(
     batches: &[RecordBatch],
     compression: Compression,
     version: crate::common::schema::SchemaVersion,
+    trace_id_bloom_filter: bool,
 ) -> Result<Vec<u8>, parquet::errors::ParquetError> {
     check_encode_fault()?;
     crate::common::schema::validate_batches(batches, version)
         .map_err(|error| parquet::errors::ParquetError::General(error.to_string()))?;
-    encode_with(batches, trace_writer_properties(compression, version))
+    encode_with(
+        batches,
+        trace_writer_properties(compression, version, trace_id_bloom_filter),
+    )
 }
 
 /// One builder keeps encoding consistent across sinks.
@@ -110,8 +119,13 @@ impl crate::writer::table_writer::TableWriter for ParquetWriter {
         &self,
         input: crate::writer::table_writer::EncodeInput<'_>,
     ) -> Result<crate::writer::table_writer::EncodedFile, crate::common::error::SinkError> {
-        let bytes = encode_traces(input.batches, input.compression, input.schema_version)
-            .map_err(|error| crate::common::error::SinkError::Encode(error.to_string()))?;
+        let bytes = encode_traces(
+            input.batches,
+            input.compression,
+            input.schema_version,
+            input.trace_id_bloom_filter,
+        )
+        .map_err(|error| crate::common::error::SinkError::Encode(error.to_string()))?;
         Ok(crate::writer::table_writer::EncodedFile::Parquet {
             path: format!(
                 "{}/{}/{}",
@@ -176,6 +190,7 @@ mod zstd_level_tests {
             trace_writer_properties(
                 Compression::UNCOMPRESSED,
                 crate::common::schema::SchemaVersion::V1,
+                true,
             ),
         )
         .unwrap();
@@ -192,6 +207,35 @@ mod zstd_level_tests {
             .find(|c| c.column_path().string() == "span_id")
             .expect("span_id column");
         assert_eq!(span_id.bloom_filter_offset(), None);
+    }
+
+    #[test]
+    fn trace_id_bloom_filter_is_off_by_default() {
+        use arrow::array::{ArrayRef, StringArray};
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        use std::sync::Arc;
+
+        assert!(!crate::writer::workers::WorkerConfig::default().trace_id_bloom_filter);
+        let trace_id: ArrayRef = Arc::new(StringArray::from(vec!["t1", "t2"]));
+        let batch = RecordBatch::try_from_iter([("trace_id", trace_id)]).unwrap();
+        let bytes = encode_with(
+            &[batch],
+            trace_writer_properties(
+                Compression::UNCOMPRESSED,
+                crate::common::schema::SchemaVersion::V1,
+                false,
+            ),
+        )
+        .unwrap();
+        let reader = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes)).unwrap();
+        assert_eq!(
+            reader
+                .metadata()
+                .row_group(0)
+                .column(0)
+                .bloom_filter_offset(),
+            None
+        );
     }
 
     #[test]

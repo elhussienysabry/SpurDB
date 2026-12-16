@@ -857,10 +857,59 @@ fn input_output(span: &Span) -> (Option<Payload<'_>>, Option<Payload<'_>>) {
         return (input, output);
     }
     let (sdk_input, sdk_output) = sdk_input_output(span);
+    let input = input.or(sdk_input.map(Payload::Json));
+    let output = output.or(sdk_output.map(Payload::Json));
+    if input.is_some() && output.is_some() {
+        return (input, output);
+    }
+    // Only a missing side is materialized: a filled side costs no event JSON.
+    let (event_input, event_output) =
+        span_events_input_output(span, input.is_none(), output.is_none());
     (
-        input.or(sdk_input.map(Payload::Json)),
-        output.or(sdk_output.map(Payload::Json)),
+        input.or(event_input.map(Payload::Json)),
+        output.or(event_output.map(Payload::Json)),
     )
+}
+
+fn span_events_input_output(
+    span: &Span,
+    want_input: bool,
+    want_output: bool,
+) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+    use serde_json::Value as J;
+    let mut inputs = Vec::new();
+    let mut outputs = Vec::new();
+    for event in &span.events {
+        match event.name.as_str() {
+            "gen_ai.user.message" | "gen_ai.system.message" if want_input => {
+                inputs.push(span_event_json(event));
+            }
+            "gen_ai.assistant.message" | "gen_ai.choice" if want_output => {
+                outputs.push(span_event_json(event));
+            }
+            _ => {}
+        }
+    }
+    let input = (!inputs.is_empty()).then_some(J::Array(inputs));
+    let output = match outputs.len() {
+        0 => None,
+        1 => outputs.pop(),
+        _ => Some(J::Array(outputs)),
+    };
+    (input, output)
+}
+
+fn span_event_json(event: &crate::writer::otlp::SpanEvent) -> serde_json::Value {
+    use serde_json::Value as J;
+    let mut message = serde_json::Map::new();
+    message.insert("event.name".into(), J::String(event.name.clone()));
+    for (key, value) in sorted(&event.attributes) {
+        // The event's own name is authoritative, even if an attribute uses this key.
+        if key != "event.name" {
+            message.insert(key.clone(), value.to_json());
+        }
+    }
+    J::Object(message)
 }
 
 fn sdk_input_output(span: &Span) -> (Option<serde_json::Value>, Option<serde_json::Value>) {

@@ -436,7 +436,8 @@ use opentelemetry_proto::tonic::common::v1::{
 };
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use opentelemetry_proto::tonic::trace::v1::{
-    span::SpanKind, ResourceSpans, ScopeSpans, Span as PbSpan, Status,
+    span::{Event as PbSpanEvent, SpanKind},
+    ResourceSpans, ScopeSpans, Span as PbSpan, Status,
 };
 use prost::Message;
 use spurdb::writer::decoder::decode_protobuf;
@@ -659,4 +660,63 @@ fn parent_span_id_is_case_normalised() {
     }]}]}]}"#;
     let spans = decode(body, Encoding::Json).expect("decodes");
     assert_eq!(spans[0].parent_span_id, "a1b2c3d4e5f60718");
+}
+
+#[test]
+fn span_events_fill_input_and_output_in_both_encodings() {
+    use spurdb::writer::sink::Value;
+
+    let json = br#"{"resourceSpans":[{"scopeSpans":[{"spans":[{
+        "traceId":"9f36cbb09e1e0d3dc63e363a6c9a5f1e",
+        "spanId":"b7ad6b7169203331",
+        "name":"chat",
+        "events":[
+            {"name":"gen_ai.user.message","attributes":[
+                {"key":"content","value":{"stringValue":"hi"}}]},
+            {"name":"gen_ai.choice","attributes":[
+                {"key":"message","value":{"stringValue":"hello"}}]}
+        ]
+    }]}]}]}"#;
+    let protobuf = ExportTraceServiceRequest {
+        resource_spans: vec![ResourceSpans {
+            scope_spans: vec![ScopeSpans {
+                spans: vec![PbSpan {
+                    trace_id: hex_bytes("9f36cbb09e1e0d3dc63e363a6c9a5f1e"),
+                    span_id: hex_bytes("b7ad6b7169203331"),
+                    name: "chat".into(),
+                    events: vec![
+                        PbSpanEvent {
+                            name: "gen_ai.user.message".into(),
+                            attributes: vec![kv("content", PbValue::StringValue("hi".into()))],
+                            ..Default::default()
+                        },
+                        PbSpanEvent {
+                            name: "gen_ai.choice".into(),
+                            attributes: vec![kv("message", PbValue::StringValue("hello".into()))],
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+    }
+    .encode_to_vec();
+
+    for spans in [
+        decode(json, Encoding::Json).unwrap(),
+        decode(&protobuf, Encoding::Protobuf).unwrap(),
+    ] {
+        let c = convert(&spans[0], 1).record.columns;
+        assert_eq!(
+            c["input"],
+            Value::Str(r#"[{"event.name":"gen_ai.user.message","content":"hi"}]"#.into())
+        );
+        assert_eq!(
+            c["output"],
+            Value::Str(r#"{"event.name":"gen_ai.choice","message":"hello"}"#.into())
+        );
+    }
 }

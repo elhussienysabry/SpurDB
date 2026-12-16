@@ -16,9 +16,9 @@ use prost::Message;
 use serde_json::{json, Value as J};
 use spurdb::writer::convert::convert;
 use spurdb::writer::decoder::{decode, Encoding};
-use spurdb::writer::otlp::{AnyValue, Span as OtlpSpan, SpanEvent};
+use spurdb::writer::otlp::{AnyValue, Attrs, Span as OtlpSpan, SpanEvent};
 use spurdb::writer::sink::{Columns, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 const TRACE: &str = "5b8efff798038103d269b633813fc60c";
 const SPAN: &str = "eee19b7ec3c1b174";
@@ -395,7 +395,7 @@ fn a_bare_span_leaves_the_new_columns_null() {
 fn conversion_is_deterministic_across_map_orders() {
     let keys: Vec<String> = (0..40).map(|i| format!("k{i:02}")).collect();
     let build = |order: &[String]| {
-        let mut attributes = HashMap::new();
+        let mut attributes = Attrs::default();
         for k in order {
             attributes.insert(k.clone(), AnyValue::Int(k[1..].parse().unwrap()));
         }
@@ -753,7 +753,7 @@ mod http {
 #[test]
 fn residual_attributes_exclude_payload_aliases_and_keep_custom_keys() {
     let span = OtlpSpan {
-        attributes: HashMap::from([
+        attributes: Attrs::from_iter([
             (
                 "trace.observation.input".into(),
                 AnyValue::Str("selected".into()),
@@ -782,7 +782,7 @@ fn residual_attributes_exclude_payload_aliases_and_keep_custom_keys() {
 #[test]
 fn only_payload_and_metadata_leave_null_span_attributes() {
     let span = OtlpSpan {
-        attributes: HashMap::from([
+        attributes: Attrs::from_iter([
             (
                 "gen_ai.input.messages".into(),
                 AnyValue::Str("hello".into()),
@@ -812,7 +812,7 @@ fn explicit_payload_precedence_is_independent_per_column() {
         ),
     ] {
         let span = OtlpSpan {
-            attributes: HashMap::from([
+            attributes: Attrs::from_iter([
                 (primary.into(), AnyValue::Str(value.into())),
                 (
                     "gen_ai.input.messages".into(),

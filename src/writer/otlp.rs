@@ -58,6 +58,9 @@ impl AnyValue {
     }
 }
 
+/// Keys are client-controlled, so the hasher stays randomly seeded; SipHash was too slow here.
+pub type Attrs = HashMap<String, AnyValue, ahash::RandomState>;
+
 #[derive(Debug, Clone, Default)]
 pub struct Span {
     pub trace_id: String,
@@ -66,13 +69,13 @@ pub struct Span {
     pub name: String,
     pub start_time_unix_nano: u64,
     pub end_time_unix_nano: u64,
-    pub attributes: HashMap<String, AnyValue>,
+    pub attributes: Attrs,
     pub status_code: Option<i32>,
     pub status_message: Option<String>,
-    pub resource_attributes: Arc<HashMap<String, AnyValue>>,
+    pub resource_attributes: Arc<Attrs>,
     pub scope_name: Option<String>,
     pub scope_version: Option<String>,
-    pub scope_attributes: Arc<HashMap<String, AnyValue>>,
+    pub scope_attributes: Arc<Attrs>,
     pub events: Vec<SpanEvent>,
 }
 
@@ -80,7 +83,7 @@ pub struct Span {
 pub struct SpanEvent {
     pub time_unix_nano: u64,
     pub name: String,
-    pub attributes: HashMap<String, AnyValue>,
+    pub attributes: Attrs,
     pub dropped_attributes_count: u32,
 }
 

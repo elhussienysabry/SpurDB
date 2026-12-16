@@ -5662,6 +5662,7 @@ dependencies = [
 name = "spurdb"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "arrow 58.4.0",
  "arrow-flight",
  "async-trait",

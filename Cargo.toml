@@ -43,6 +43,7 @@ test-util = []
 [dependencies]
 thiserror = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
+ahash = { version = "0.8", features = ["runtime-rng"] }
 arrow = { version = "58", features = ["json"] }
 parquet = "58"
 # CLOCK_THREAD_CPUTIME_ID: per-stage CPU time, which wall-clock timers cannot

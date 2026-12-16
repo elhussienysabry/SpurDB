@@ -58,7 +58,7 @@ async fn table_named(tag: &str, rows: &[(&str, &str)]) -> (TestIcebergWriter, Ar
                 name: (*name).into(),
                 start_time_unix_nano: 1_770_757_802_596_000_000,
                 end_time_unix_nano: 1_770_757_803_796_000_000,
-                resource_attributes: Arc::new(HashMap::new()),
+                resource_attributes: Arc::new(Default::default()),
                 ..Default::default()
             };
             let c = convert(&s, 1_000 + i as i64);
@@ -160,7 +160,7 @@ async fn engine_sees_a_commit_made_after_it_started() {
         &Span {
             trace_id: "t1".into(),
             span_id: "s2".into(),
-            resource_attributes: Arc::new(HashMap::new()),
+            resource_attributes: Arc::new(Default::default()),
             ..Default::default()
         },
         2_000,
@@ -369,7 +369,7 @@ fn span(span_id: &str) -> Span {
         name: "llm-call".into(),
         start_time_unix_nano: 1_770_757_802_596_000_000,
         end_time_unix_nano: 1_770_757_803_796_000_000,
-        resource_attributes: Arc::new(HashMap::new()),
+        resource_attributes: Arc::new(Default::default()),
         ..Default::default()
     }
 }
@@ -1991,7 +1991,7 @@ const DERIVED_CASES: &[(DerivedCase, Derived)] = &[
 fn detail_span(id: &str, usage: Option<&str>, cost: Option<&str>) -> Span {
     use spurdb::writer::otlp::AnyValue;
     let mut sp = span(id);
-    let mut attrs = HashMap::new();
+    let mut attrs = HashMap::default();
     if let Some(u) = usage {
         attrs.insert(
             "trace.observation.usage_details".into(),

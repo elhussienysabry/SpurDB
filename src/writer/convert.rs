@@ -4,7 +4,7 @@
 //! One OTLP span to one complete trace-table record; columns in `docs/storage-and-data-models.md`.
 //! No catalog enrichment on the ack path.
 
-use crate::writer::otlp::{AnyValue, Span};
+use crate::writer::otlp::{AnyValue, Attrs, Span};
 use crate::writer::sink::RowOut;
 #[cfg(any(test, feature = "test-util"))]
 use crate::writer::sink::{RecordKey, SpanRecord, Table};
@@ -55,11 +55,11 @@ const PROMPT_NAME_KEYS: &[Key] = &[OBSERVATION_PROMPT_NAME, PROMPT_NAME];
 const PROMPT_VERSION_KEYS: &[Key] = &[OBSERVATION_PROMPT_VERSION, PROMPT_VERSION];
 const PROVIDER_KEYS: &[Key] = &["gen_ai.provider.name", "gen_ai.system", "ai.model.provider"];
 
-fn attr(attrs: &HashMap<String, AnyValue>, key: Key) -> Option<&AnyValue> {
+fn attr(attrs: &Attrs, key: Key) -> Option<&AnyValue> {
     attrs.get(key)
 }
 
-fn str_key(attrs: &HashMap<String, AnyValue>, key: Key) -> Option<String> {
+fn str_key(attrs: &Attrs, key: Key) -> Option<String> {
     attr(attrs, key).map(AnyValue::as_column_string)
 }
 
@@ -429,7 +429,7 @@ fn event_time(nanos: u64) -> String {
         .unwrap_or_default()
 }
 
-fn str_attr(attrs: &HashMap<String, AnyValue>, key: &str) -> Option<String> {
+fn str_attr(attrs: &Attrs, key: &str) -> Option<String> {
     attrs.get(key).map(|v| v.as_column_string())
 }
 
@@ -550,19 +550,19 @@ fn meaningful(v: &AnyValue) -> bool {
     }
 }
 
-fn str_meaningful<'a>(attrs: &'a HashMap<String, AnyValue>, key: &str) -> Option<&'a str> {
+fn str_meaningful<'a>(attrs: &'a Attrs, key: &str) -> Option<&'a str> {
     match attrs.get(key) {
         Some(AnyValue::Str(s)) if !s.is_empty() => Some(s),
         _ => None,
     }
 }
 
-fn vercel_op(attrs: &HashMap<String, AnyValue>, ops: &[&str]) -> bool {
+fn vercel_op(attrs: &Attrs, ops: &[&str]) -> bool {
     str_meaningful(attrs, "operation.name").is_some_and(|n| ops.iter().any(|op| n.starts_with(op)))
         || str_meaningful(attrs, "ai.operationId").is_some_and(|id| ops.contains(&id))
 }
 
-fn vercel_ai_type(attrs: &HashMap<String, AnyValue>) -> Option<&'static str> {
+fn vercel_ai_type(attrs: &Attrs) -> Option<&'static str> {
     let has_model = [
         OBSERVATION_MODEL,
         "ai.model.id",
@@ -635,10 +635,7 @@ fn model_parameters(span: &Span) -> Option<String> {
     }
 }
 
-fn vercel_ai_params(
-    a: &HashMap<String, AnyValue>,
-    explicit: Option<serde_json::Value>,
-) -> serde_json::Value {
+fn vercel_ai_params(a: &Attrs, explicit: Option<serde_json::Value>) -> serde_json::Value {
     use serde_json::Value as J;
     let first = |keys: &[&str]| {
         keys.iter()
@@ -722,7 +719,7 @@ fn js_string(v: &AnyValue) -> String {
     }
 }
 
-fn usage_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, i64> {
+fn usage_map(attrs: &Attrs) -> HashMap<String, i64> {
     if let Some(raw) = attr(attrs, OBSERVATION_USAGE) {
         if let Ok(serde_json::Value::Object(obj)) =
             serde_json::from_str::<serde_json::Value>(&raw.as_column_string())
@@ -772,7 +769,7 @@ fn usage_count(v: &AnyValue) -> Option<i64> {
     }
 }
 
-fn cost_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, f64> {
+fn cost_map(attrs: &Attrs) -> HashMap<String, f64> {
     let Some(raw) = attr(attrs, OBSERVATION_COST) else {
         return HashMap::new();
     };
@@ -813,7 +810,7 @@ fn promote_cost(provided: &HashMap<String, f64>) -> Option<HashMap<String, f64>>
     None
 }
 
-fn metadata_map(attrs: &HashMap<String, AnyValue>) -> std::collections::BTreeMap<String, String> {
+fn metadata_map(attrs: &Attrs) -> std::collections::BTreeMap<String, String> {
     attrs
         .iter()
         .filter_map(|(key, value)| {
@@ -825,7 +822,7 @@ fn metadata_map(attrs: &HashMap<String, AnyValue>) -> std::collections::BTreeMap
         .collect()
 }
 
-fn sorted(attrs: &HashMap<String, AnyValue>) -> Vec<(&String, &AnyValue)> {
+fn sorted(attrs: &Attrs) -> Vec<(&String, &AnyValue)> {
     let mut v: Vec<_> = attrs.iter().collect();
     v.sort_by(|a, b| a.0.cmp(b.0));
     v
@@ -1032,7 +1029,7 @@ fn parse_json_payload(v: &serde_json::Value) -> Option<serde_json::Value> {
     }
 }
 
-fn livekit_input(a: &HashMap<String, AnyValue>) -> Option<serde_json::Value> {
+fn livekit_input(a: &Attrs) -> Option<serde_json::Value> {
     use serde_json::Value as J;
     let get = |k: &str| a.get(k).map(AnyValue::to_json);
     let truthy = |k: &str| get(k).filter(js_truthy);
@@ -1060,7 +1057,7 @@ fn livekit_input(a: &HashMap<String, AnyValue>) -> Option<serde_json::Value> {
     .or_else(|| get("lk.pii.function_tool.arguments"))
 }
 
-fn livekit_output(a: &HashMap<String, AnyValue>) -> Option<serde_json::Value> {
+fn livekit_output(a: &Attrs) -> Option<serde_json::Value> {
     let get = |k: &str| a.get(k).map(AnyValue::to_json).filter(js_truthy);
     [
         "lk.function_tool.output",
@@ -1073,9 +1070,7 @@ fn livekit_output(a: &HashMap<String, AnyValue>) -> Option<serde_json::Value> {
     .or_else(|| get("lk.pii.response.function_calls").filter(|c| c.as_str() != Some("[]")))
 }
 
-fn logfire_events(
-    a: &HashMap<String, AnyValue>,
-) -> Option<(Option<serde_json::Value>, Option<serde_json::Value>)> {
+fn logfire_events(a: &Attrs) -> Option<(Option<serde_json::Value>, Option<serde_json::Value>)> {
     use serde_json::Value as J;
     let events = match a.get("events")?.to_json() {
         J::String(s) => match serde_json::from_str(&s) {
@@ -1092,9 +1087,7 @@ fn logfire_events(
         .then(|| ((!inputs.is_empty()).then_some(J::Array(inputs)), choice))
 }
 
-fn genai_input_output(
-    a: &HashMap<String, AnyValue>,
-) -> Option<(Option<serde_json::Value>, Option<serde_json::Value>)> {
+fn genai_input_output(a: &Attrs) -> Option<(Option<serde_json::Value>, Option<serde_json::Value>)> {
     let get = |k: &str| a.get(k).map(AnyValue::to_json);
     let truthy = |v: &Option<serde_json::Value>| v.as_ref().is_some_and(js_truthy);
     let mut i = get("gen_ai.input.messages");
@@ -1175,10 +1168,7 @@ fn js_json_string(v: &serde_json::Value) -> String {
     }
 }
 
-fn sorted_prefix<'a>(
-    attrs: &'a HashMap<String, AnyValue>,
-    prefix: &str,
-) -> Vec<(&'a String, &'a AnyValue)> {
+fn sorted_prefix<'a>(attrs: &'a Attrs, prefix: &str) -> Vec<(&'a String, &'a AnyValue)> {
     let mut fields: Vec<_> = attrs
         .iter()
         .filter(|(key, _)| key.starts_with(prefix))
@@ -1188,7 +1178,7 @@ fn sorted_prefix<'a>(
 }
 
 fn key_path_pair(
-    a: &HashMap<String, AnyValue>,
+    a: &Attrs,
     input: &str,
     output: &str,
 ) -> Option<(Option<serde_json::Value>, Option<serde_json::Value>)> {

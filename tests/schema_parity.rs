@@ -168,7 +168,9 @@ fn span() -> Span {
         scope_name: Some("test-sdk".into()),
         scope_version: Some("1.0".into()),
         scope_attributes: std::sync::Arc::new(
-            [("team".to_string(), AnyValue::Str("agents".into()))].into(),
+            [("team".to_string(), AnyValue::Str("agents".into()))]
+                .into_iter()
+                .collect(),
         ),
         events: vec![spurdb::writer::otlp::SpanEvent {
             time_unix_nano: 1_770_757_803_000_000_000,
@@ -301,7 +303,7 @@ fn minimal(attrs: Vec<(&str, AnyValue)>) -> Span {
         name: "call".into(),
         start_time_unix_nano: 1_770_757_802_596_000_000,
         attributes: attrs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
-        resource_attributes: std::sync::Arc::new(HashMap::new()),
+        resource_attributes: std::sync::Arc::new(Default::default()),
         ..Default::default()
     }
 }

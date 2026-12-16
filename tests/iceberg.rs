@@ -42,7 +42,7 @@ fn span_at(span_id: &str, model: &str, start_nanos: u64) -> Span {
         start_time_unix_nano: start_nanos,
         end_time_unix_nano: start_nanos + 1_200_000_000,
         attributes: attrs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
-        resource_attributes: std::sync::Arc::new(HashMap::new()),
+        resource_attributes: std::sync::Arc::new(Default::default()),
         ..Default::default()
     }
 }

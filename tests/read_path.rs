@@ -524,6 +524,46 @@ async fn parquet_empty_prefix_is_zero_rows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn trace_id_bloom_filter_skips_non_matching_row_groups() {
+    use arrow::array::{ArrayRef, StringArray};
+    use arrow::record_batch::RecordBatch;
+    use parquet::basic::Compression;
+    use std::sync::Arc;
+
+    let dir = tempdir("pq-bloom");
+    std::fs::create_dir_all(dir.join("traces")).expect("table dir");
+    let trace_id: ArrayRef = Arc::new(StringArray::from(vec!["t1", "t2", "t3", "t4"]));
+    let span_id: ArrayRef = Arc::new(StringArray::from(vec!["s1", "s2", "s3", "s4"]));
+    let batch = RecordBatch::try_from_iter([("trace_id", trace_id), ("span_id", span_id)]).unwrap();
+    let properties = spurdb::writer::parquet::trace_writer_properties(
+        Compression::UNCOMPRESSED,
+        spurdb::common::schema::SchemaVersion::V1,
+        true,
+    )
+    .into_builder()
+    .set_max_row_group_row_count(Some(2))
+    .build();
+    let bytes = spurdb::writer::parquet::encode_with(&[batch], properties).unwrap();
+    let file = dir.join("traces").join("bloom.parquet");
+    std::fs::write(&file, bytes).expect("write parquet");
+
+    let conn = duckdb::Connection::open_in_memory().unwrap();
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT row_group_id, bloom_filter_excludes \
+             FROM parquet_bloom_probe('{}', 'trace_id', 't2')",
+            file.display()
+        ))
+        .unwrap();
+    let probes: Vec<(i32, bool)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(probes, [(0, false), (1, true)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn parquet_source_streams_the_prefix() {
     let dir = parquet_dir("pq", &["s1", "s2"]);
     let engine = parquet_engine(&dir).await;

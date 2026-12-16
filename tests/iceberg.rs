@@ -224,6 +224,37 @@ async fn the_configured_codec_reaches_the_data_file() {
     );
 }
 
+/// The trace ID bloom filter survives the Iceberg writer's own Parquet builder.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_data_file_carries_a_trace_id_bloom_filter() {
+    let mut sink = sink("bloom").await.with_trace_id_bloom_filter(true);
+    sink.append(&records(&["s1", "s2"])).expect("append");
+    flush_and_publish(&mut sink).await.expect("flush");
+
+    let table = sink.reload().await.expect("reload");
+    let files = live_data_files(&table).await;
+    assert_eq!(files.len(), 1, "one flush, one data file");
+    let path = files[0]
+        .file_path()
+        .strip_prefix("file://")
+        .unwrap_or(files[0].file_path());
+    let file = std::fs::File::open(path).expect("open data file");
+    let metadata = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
+        .expect("parquet footer")
+        .metadata()
+        .clone();
+    let trace_id = metadata
+        .row_group(0)
+        .columns()
+        .iter()
+        .find(|column| column.column_path().string() == "trace_id")
+        .expect("trace_id column");
+    assert!(
+        trace_id.bloom_filter_offset().is_some(),
+        "an Iceberg data file must let readers skip row groups for a trace lookup"
+    );
+}
+
 /// Iceberg rejects an empty `fast_append`.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_flush_commits_nothing() {

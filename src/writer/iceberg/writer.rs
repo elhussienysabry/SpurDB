@@ -110,6 +110,7 @@ impl IcebergWriter {
                 crate::writer::parquet::trace_writer_properties(
                     input.compression,
                     input.schema_version,
+                    input.trace_id_bloom_filter,
                 ),
                 schema,
                 iceberg::arrow::FieldMatchMode::Name,

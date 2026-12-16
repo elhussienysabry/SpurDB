@@ -360,6 +360,150 @@ fn explicit_usage_and_cost_objects_suppress_new_aliases() {
 }
 
 #[test]
+fn openinference_usage_beats_claude_code_without_genai() {
+    let mut s = Span {
+        trace_id: "t1".into(),
+        span_id: "s1".into(),
+        ..Default::default()
+    };
+    for (k, v) in [
+        ("llm.token_count.prompt", AnyValue::Int(7)),
+        ("llm.token_count.completion", AnyValue::Int(4)),
+        ("input_tokens", AnyValue::Int(9)),
+        ("output_tokens", AnyValue::Int(6)),
+    ] {
+        s.attributes.insert(k.into(), v);
+    }
+
+    let c = convert(&s, 1_000).record.columns;
+    let Value::I64Map(usage) = &c["provided_usage_details"] else {
+        panic!("provided_usage_details missing");
+    };
+    assert_eq!(usage.get("input"), Some(&7));
+    assert_eq!(usage.get("output"), Some(&4));
+    let Value::I64Map(final_usage) = &c["usage_details"] else {
+        panic!("usage_details missing");
+    };
+    assert_eq!(final_usage.get("total"), Some(&11));
+}
+
+#[test]
+fn llm_cost_total_beats_operation_cost_without_an_explicit_object() {
+    let mut s = Span {
+        trace_id: "t1".into(),
+        span_id: "s1".into(),
+        ..Default::default()
+    };
+    s.attributes
+        .insert("llm.cost.total".into(), AnyValue::Double(0.5));
+    s.attributes
+        .insert("operation.cost".into(), AnyValue::Double(0.9));
+
+    let c = convert(&s, 1_000).record.columns;
+    let Value::F64Map(cost) = &c["provided_cost_details"] else {
+        panic!("provided_cost_details missing");
+    };
+    assert_eq!(cost.get("total"), Some(&0.5));
+}
+
+#[test]
+fn a_conflicting_openinference_total_does_not_mix_conventions() {
+    let mut s = Span {
+        trace_id: "t1".into(),
+        span_id: "s1".into(),
+        ..Default::default()
+    };
+    for (k, v) in [
+        ("gen_ai.usage.prompt_tokens", AnyValue::Int(111)),
+        ("gen_ai.usage.completion_tokens", AnyValue::Int(1201)),
+        ("llm.token_count.total", AnyValue::Int(848)),
+    ] {
+        s.attributes.insert(k.into(), v);
+    }
+
+    let c = convert(&s, 1_000).record.columns;
+    let Value::I64Map(usage) = &c["provided_usage_details"] else {
+        panic!("provided_usage_details missing");
+    };
+    assert_eq!(usage.get("input"), Some(&111));
+    assert_eq!(usage.get("output"), Some(&1201));
+    assert!(
+        !usage.contains_key("total"),
+        "a foreign total must not join GenAI buckets: {usage:?}"
+    );
+    let Value::I64Map(final_usage) = &c["usage_details"] else {
+        panic!("usage_details missing");
+    };
+    assert_eq!(
+        final_usage.get("total"),
+        Some(&1312),
+        "the total must match the stored buckets, not the other convention"
+    );
+}
+
+#[test]
+fn a_second_convention_fills_only_the_buckets_genai_left_out() {
+    let mut s = Span {
+        trace_id: "t1".into(),
+        span_id: "s1".into(),
+        ..Default::default()
+    };
+    for (k, v) in [
+        ("gen_ai.usage.prompt_tokens", AnyValue::Int(10)),
+        ("llm.token_count.completion", AnyValue::Int(4)),
+        ("llm.token_count.total", AnyValue::Int(99)),
+        ("input_tokens", AnyValue::Int(50)),
+    ] {
+        s.attributes.insert(k.into(), v);
+    }
+
+    let c = convert(&s, 1_000).record.columns;
+    let Value::I64Map(usage) = &c["provided_usage_details"] else {
+        panic!("provided_usage_details missing");
+    };
+    assert_eq!(usage.get("input"), Some(&10));
+    assert_eq!(usage.get("output"), Some(&4));
+    assert!(!usage.contains_key("total"));
+    let Value::I64Map(final_usage) = &c["usage_details"] else {
+        panic!("usage_details missing");
+    };
+    assert_eq!(final_usage.get("total"), Some(&14));
+}
+
+#[test]
+fn a_malformed_explicit_object_falls_back_like_a_missing_one() {
+    let mut s = Span {
+        trace_id: "t1".into(),
+        span_id: "s1".into(),
+        ..Default::default()
+    };
+    for (k, v) in [
+        (
+            "trace.observation.usage_details",
+            AnyValue::Str("{not json".into()),
+        ),
+        (
+            "trace.observation.cost_details",
+            AnyValue::Str("[1,2]".into()),
+        ),
+        ("llm.token_count.prompt", AnyValue::Int(5)),
+        ("llm.cost.total", AnyValue::Double(0.25)),
+    ] {
+        s.attributes.insert(k.into(), v);
+    }
+
+    let c = convert(&s, 1_000).record.columns;
+    let Value::I64Map(usage) = &c["provided_usage_details"] else {
+        panic!("provided_usage_details missing");
+    };
+    assert_eq!(usage.get("input"), Some(&5));
+    let Value::F64Map(cost) = &c["provided_cost_details"] else {
+        panic!("provided_cost_details missing");
+    };
+    assert_eq!(cost.get("total"), Some(&0.25));
+}
+
+#[test]
 fn usage_attributes_keep_only_non_negative_finite_counts() {
     let cases = [
         (AnyValue::Double(f64::NAN), None),

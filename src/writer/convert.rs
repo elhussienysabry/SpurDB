@@ -765,7 +765,20 @@ fn usage_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, i64> {
     for (_, name, n) in found {
         out.entry(name.to_string()).or_insert(n);
     }
+    if ["input", "output", "total"]
+        .iter()
+        .all(|key| out.contains_key(*key))
+    {
+        return out;
+    }
+    // Another convention only fills buckets GenAI left out, never `total`: a foreign total
+    // can contradict input and output (GenAI 111 + 1201 with an OpenInference total of 848),
+    // and `promote_usage` derives it from the buckets actually stored.
+    let genai_filled = !out.is_empty();
     for &(key, name) in OPENINFERENCE_USAGE.iter().chain(CLAUDE_USAGE) {
+        if name == "total" && genai_filled {
+            continue;
+        }
         if let Some(n) = attr(attrs, key).and_then(usage_count) {
             out.entry(name.to_string()).or_insert(n);
         }
@@ -794,16 +807,16 @@ fn usage_count(v: &AnyValue) -> Option<i64> {
 }
 
 fn cost_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, f64> {
+    // A malformed object falls back like a missing one, as usage already does.
     if let Some(raw) = attr(attrs, OBSERVATION_COST) {
-        let Ok(serde_json::Value::Object(obj)) =
+        if let Ok(serde_json::Value::Object(obj)) =
             serde_json::from_str::<serde_json::Value>(&raw.as_column_string())
-        else {
-            return HashMap::new();
-        };
-        return obj
-            .into_iter()
-            .filter_map(|(k, v)| Some((k, v.as_f64()?)))
-            .collect();
+        {
+            return obj
+                .into_iter()
+                .filter_map(|(k, v)| Some((k, v.as_f64()?)))
+                .collect();
+        }
     }
     for &key in COST_TOTAL_KEYS {
         if let Some(total) = attr(attrs, key).and_then(numeric) {

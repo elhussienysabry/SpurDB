@@ -168,7 +168,9 @@ fn span() -> Span {
         scope_name: Some("test-sdk".into()),
         scope_version: Some("1.0".into()),
         scope_attributes: std::sync::Arc::new(
-            [("team".to_string(), AnyValue::Str("agents".into()))].into(),
+            [("team".to_string(), AnyValue::Str("agents".into()))]
+                .into_iter()
+                .collect(),
         ),
         events: vec![spurdb::writer::otlp::SpanEvent {
             time_unix_nano: 1_770_757_803_000_000_000,
@@ -301,7 +303,7 @@ fn minimal(attrs: Vec<(&str, AnyValue)>) -> Span {
         name: "call".into(),
         start_time_unix_nano: 1_770_757_802_596_000_000,
         attributes: attrs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
-        resource_attributes: std::sync::Arc::new(HashMap::new()),
+        resource_attributes: std::sync::Arc::new(Default::default()),
         ..Default::default()
     }
 }
@@ -797,4 +799,53 @@ fn every_timestamp_column_is_written_as_a_timestamp() {
             "{name} is a timestamp in docs/storage-and-data-models.md but {actual:?} in parquet"
         );
     }
+}
+
+/// Explicit strings are stored verbatim, other kinds as JSON text, and each side falls back to the SDK alone.
+#[test]
+fn explicit_input_output_storage_by_value_kind() {
+    let input = |span: &Span| col(span, "input");
+    let output = |span: &Span| col(span, "output");
+    let s = |v: &str| Some(Value::Str(v.into()));
+
+    let span = minimal(vec![
+        (
+            "trace.observation.input",
+            AnyValue::Str("plain \"text\"".into()),
+        ),
+        ("trace.observation.output", AnyValue::Int(7)),
+    ]);
+    assert_eq!(input(&span), s("plain \"text\""));
+    assert_eq!(output(&span), s("7"));
+
+    let span = minimal(vec![
+        (
+            "trace.observation.input",
+            AnyValue::KvList(vec![("a".into(), AnyValue::Int(1))]),
+        ),
+        (
+            "trace.observation.output",
+            AnyValue::Bytes(vec![0xab, 0x01]),
+        ),
+    ]);
+    assert_eq!(input(&span), s(r#"{"a":1}"#));
+    assert_eq!(output(&span), s("ab01"));
+
+    let span = minimal(vec![
+        ("trace.observation.input", AnyValue::Str(String::new())),
+        (
+            "gcp.vertex.agent.llm_request",
+            AnyValue::Str("sdk-in".into()),
+        ),
+        (
+            "gcp.vertex.agent.llm_response",
+            AnyValue::Str("sdk-out".into()),
+        ),
+    ]);
+    assert_eq!(input(&span), s(""), "an explicit empty input still wins");
+    assert_eq!(
+        output(&span),
+        s("sdk-out"),
+        "the other side falls back to the SDK"
+    );
 }

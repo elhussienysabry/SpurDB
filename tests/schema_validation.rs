@@ -124,6 +124,7 @@ fn trace_encoder_rejects_schema_drift_in_every_batch() {
             &[valid.clone(), invalid],
             Compression::UNCOMPRESSED,
             SchemaVersion::V1,
+            false,
         )
         .expect_err(name);
         assert!(
@@ -134,7 +135,8 @@ fn trace_encoder_rejects_schema_drift_in_every_batch() {
     assert!(spurdb::writer::parquet::encode_traces(
         &[valid],
         Compression::UNCOMPRESSED,
-        SchemaVersion::V1
+        SchemaVersion::V1,
+        false
     )
     .is_ok());
 }

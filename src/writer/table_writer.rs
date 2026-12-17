@@ -13,6 +13,7 @@ pub struct EncodeInput<'a> {
     pub batches: &'a [RecordBatch],
     pub compression: Compression,
     pub schema_version: SchemaVersion,
+    pub trace_id_bloom_filter: bool,
 }
 
 pub enum EncodedFile {

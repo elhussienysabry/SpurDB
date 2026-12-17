@@ -43,6 +43,7 @@ test-util = []
 [dependencies]
 thiserror = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
+ahash = { version = "0.8", features = ["runtime-rng"] }
 arrow = { version = "58", features = ["json"] }
 parquet = "58"
 # CLOCK_THREAD_CPUTIME_ID: per-stage CPU time, which wall-clock timers cannot
@@ -102,7 +103,7 @@ async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 tikv-jemallocator = { version = "0.7.0", optional = true }
 tikv-jemalloc-ctl = { version = "0.7.0", optional = true }
-duckdb = { version = "=1.20000.2", optional = true }
+duckdb = { version = "=1.20001.0", optional = true }
 # Registers a prebuilt static DuckDB's extensions before main; see src/query_service/duckdb_engine/prebuilt.rs.
 ctor = { version = "1.0.13", optional = true }
 arrow-flight = { version = "58.4", features = ["flight-sql"], optional = true }

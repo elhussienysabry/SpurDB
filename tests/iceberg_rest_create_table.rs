@@ -1,8 +1,7 @@
 // Copyright 2026 Onehouse, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The REST create-table body must carry `partition-spec.spec-id`: the Java REST
-//! catalog answers a spec without one with HTTP 500.
+//! Creates the expected traces table in a REST catalog.
 
 use std::sync::{Arc, Mutex};
 
@@ -57,7 +56,7 @@ async fn fake_rest_catalog() -> (String, Seen) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rest_create_table_body_carries_spec_id_and_day_field() {
+async fn creates_the_expected_traces_table() {
     let (uri, seen) = fake_rest_catalog().await;
     let warehouse = std::env::temp_dir().join("spurdb-rest-create-table");
     let cfg = temp_env::with_vars(
@@ -78,9 +77,10 @@ async fn rest_create_table_body_carries_spec_id_and_day_field() {
 
     let bodies = seen.lock().unwrap();
     assert_eq!(bodies.len(), 1, "exactly one create-table request");
-    let spec = &bodies[0]["partition-spec"];
-    assert_eq!(spec["spec-id"], 0, "{spec}");
-    assert_eq!(spec["fields"][0]["name"], "start_time_day", "{spec}");
-    assert_eq!(spec["fields"][0]["transform"], "day", "{spec}");
-    assert!(spec["fields"][0]["source-id"].is_u64(), "{spec}");
+    assert_eq!(
+        bodies[0]["partition-spec"],
+        json!({"spec-id": 0, "fields": [
+            {"source-id": 4, "field-id": 1000, "name": "start_time_day", "transform": "day"}
+        ]})
+    );
 }

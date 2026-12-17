@@ -58,7 +58,7 @@ async fn table_named(tag: &str, rows: &[(&str, &str)]) -> (TestIcebergWriter, Ar
                 name: (*name).into(),
                 start_time_unix_nano: 1_770_757_802_596_000_000,
                 end_time_unix_nano: 1_770_757_803_796_000_000,
-                resource_attributes: Arc::new(HashMap::new()),
+                resource_attributes: Arc::new(Default::default()),
                 ..Default::default()
             };
             let c = convert(&s, 1_000 + i as i64);
@@ -160,7 +160,7 @@ async fn engine_sees_a_commit_made_after_it_started() {
         &Span {
             trace_id: "t1".into(),
             span_id: "s2".into(),
-            resource_attributes: Arc::new(HashMap::new()),
+            resource_attributes: Arc::new(Default::default()),
             ..Default::default()
         },
         2_000,
@@ -369,7 +369,7 @@ fn span(span_id: &str) -> Span {
         name: "llm-call".into(),
         start_time_unix_nano: 1_770_757_802_596_000_000,
         end_time_unix_nano: 1_770_757_803_796_000_000,
-        resource_attributes: Arc::new(HashMap::new()),
+        resource_attributes: Arc::new(Default::default()),
         ..Default::default()
     }
 }
@@ -521,6 +521,46 @@ async fn parquet_empty_prefix_is_zero_rows() {
     let dir = tempdir("pq-empty-versions");
     let engine = parquet_engine(&dir).await;
     assert_eq!(rows(&engine, "SELECT * FROM traces").await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trace_id_bloom_filter_skips_non_matching_row_groups() {
+    use arrow::array::{ArrayRef, StringArray};
+    use arrow::record_batch::RecordBatch;
+    use parquet::basic::Compression;
+    use std::sync::Arc;
+
+    let dir = tempdir("pq-bloom");
+    std::fs::create_dir_all(dir.join("traces")).expect("table dir");
+    let trace_id: ArrayRef = Arc::new(StringArray::from(vec!["t1", "t2", "t3", "t4"]));
+    let span_id: ArrayRef = Arc::new(StringArray::from(vec!["s1", "s2", "s3", "s4"]));
+    let batch = RecordBatch::try_from_iter([("trace_id", trace_id), ("span_id", span_id)]).unwrap();
+    let properties = spurdb::writer::parquet::trace_writer_properties(
+        Compression::UNCOMPRESSED,
+        spurdb::common::schema::SchemaVersion::V1,
+        true,
+    )
+    .into_builder()
+    .set_max_row_group_row_count(Some(2))
+    .build();
+    let bytes = spurdb::writer::parquet::encode_with(&[batch], properties).unwrap();
+    let file = dir.join("traces").join("bloom.parquet");
+    std::fs::write(&file, bytes).expect("write parquet");
+
+    let conn = duckdb::Connection::open_in_memory().unwrap();
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT row_group_id, bloom_filter_excludes \
+             FROM parquet_bloom_probe('{}', 'trace_id', 't2')",
+            file.display()
+        ))
+        .unwrap();
+    let probes: Vec<(i32, bool)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(probes, [(0, false), (1, true)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2028,7 +2068,7 @@ const DERIVED_CASES: &[(DerivedCase, Derived)] = &[
 fn detail_span(id: &str, usage: Option<&str>, cost: Option<&str>) -> Span {
     use spurdb::writer::otlp::AnyValue;
     let mut sp = span(id);
-    let mut attrs = HashMap::new();
+    let mut attrs = HashMap::default();
     if let Some(u) = usage {
         attrs.insert(
             "trace.observation.usage_details".into(),

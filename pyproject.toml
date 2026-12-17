@@ -32,7 +32,7 @@ Issues = "https://github.com/onehouseinc/spurdb/issues"
 bindings = "bin"
 # Keep in step with `features` in dist-workspace.toml: the wheel ships the release binary.
 no-default-features = true
-features = ["jemalloc", "duckdb-bundled", "dashboard"]
+features = ["jemalloc", "duckdb-bundled", "dashboard", "grpc"]
 profile = "dist"
 locked = true
 strip = true

@@ -34,7 +34,7 @@ Unit tests see it through `cfg(test)`, and integration tests see it through `tes
 `cargo test` and `cargo clippy --all-targets` build dev-dependencies, so `test-util` is on and dead code is invisible to them. CI therefore runs one more lint with the features of a shipped binary and without test targets:
 
 ```bash
-cargo clippy --no-default-features --lib --bins --features profile,jemalloc,duckdb-engine,dashboard -- -D warnings
+cargo clippy --no-default-features --lib --bins --features profile,jemalloc,duckdb-engine,dashboard,grpc -- -D warnings
 ```
 
 The pre-commit hook runs the same command. Without the `duckdb-engine` and `dashboard` features the server is not compiled, so nothing roots the internal modules; `src/lib.rs` allows dead code in those builds.

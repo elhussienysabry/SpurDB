@@ -25,7 +25,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 HERE=$(cd "$(dirname "$0")" && pwd)
-PORT=${LOCAL_DASHBOARD_PORT:-24318}  # write P, read P+1, read metrics P+2, dashboard metrics P+3, REST P+4
+PORT=${LOCAL_DASHBOARD_PORT:-24318}  # write P, read P+1, read metrics P+2, dashboard metrics P+3, REST P+4, gRPC P+5
 UI_ADDR=${LOCAL_DASHBOARD_ADDR:-127.0.0.1:8080}  # dashboard/vite.config.ts proxies /api here
 TRICKLE=${LOCAL_DASHBOARD_TRICKLE:-0}            # >0: post a new synthetic trace every N seconds
 fail() { echo "FAIL: $*" >&2; [ -z "${W:-}" ] || echo "logs: $W" >&2; exit 1; }
@@ -56,7 +56,7 @@ cd "$ROOT"
 [ -d dashboard/node_modules ] || npm --prefix dashboard ci --silent
 npm --prefix dashboard run build --silent >"$W/npm.log" 2>&1 || fail "frontend build: $(tail -5 "$W/npm.log")"
 # Shared target dir: always rebuild here, a binary there may be another checkout's.
-cargo build -q --no-default-features --features duckdb-bundled,dashboard --bin spurdb
+cargo build -q --no-default-features --features duckdb-bundled,dashboard,grpc --bin spurdb
 BIN=$(cargo metadata --format-version 1 --no-deps | jq -er '.target_directory')/debug
 
 # Tables go under $STORE/default_db/traces/traces_table.
@@ -77,7 +77,7 @@ case $MODE in
               SPURDB_ICEBERG_COMMIT_INTERVAL_MS=500) ;;
 esac
 
-env SPURDB_WRITER_HOST="127.0.0.1:$PORT" \
+env SPURDB_WRITER_HOST="127.0.0.1:$PORT" SPURDB_GRPC_ADDR="127.0.0.1:$((PORT + 5))" \
   SPURDB_QUERY_HOST="127.0.0.1:$((PORT + 1))" SPURDB_QUERY_METRICS_HOST="127.0.0.1:$((PORT + 2))" \
   SPURDB_DASHBOARD_HOST="$UI_ADDR" SPURDB_DASHBOARD_METRICS_ADDR="127.0.0.1:$((PORT + 3))" \
   "${SINK_ENV[@]}" "$BIN/spurdb" start-server --storage-path "$STORE" >"$W/server.log" 2>&1 &

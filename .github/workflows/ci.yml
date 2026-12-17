@@ -30,7 +30,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
   # Every feature but the DuckDB engine (duckdb-engine, and duckdb-bundled, which adds the
   # bundled C++ build); the read-path job below covers it with the prebuilt library.
-  SINK_FEATURES: profile,jemalloc,read,dashboard
+  SINK_FEATURES: profile,jemalloc,read,dashboard,grpc
 
 jobs:
   # Which jobs a PR or queue entry needs. Pushes to main run everything, so its cache and its signal stay whole.
@@ -193,15 +193,15 @@ jobs:
 
       # With dashboard, so tests/dashboard.rs is linted too.
       - name: cargo clippy (duckdb-engine, dashboard)
-        run: cargo clippy --no-default-features --all-targets --features duckdb-engine,dashboard -- -D warnings
+        run: cargo clippy --no-default-features --all-targets --features duckdb-engine,dashboard,grpc -- -D warnings
 
       # Without dev-dependencies test-util stays off: the only lint that sees dead or test-only code.
       - name: cargo clippy (production build)
-        run: cargo clippy --no-default-features --lib --bins --features profile,jemalloc,duckdb-engine,dashboard -- -D warnings
+        run: cargo clippy --no-default-features --lib --bins --features profile,jemalloc,duckdb-engine,dashboard,grpc -- -D warnings
 
       # The engine tests download DuckDB's iceberg/icu/httpfs/aws extensions.
       - name: cargo test (read path)
-        run: cargo test --no-default-features --features duckdb-engine,dashboard --lib server && cargo test --no-default-features --features duckdb-engine,dashboard --lib query_service && cargo test --no-default-features --features duckdb-engine,dashboard --lib query_snapshot_tests && cargo test --no-default-features --features duckdb-engine,dashboard --test read_path --test dashboard --test server
+        run: cargo test --no-default-features --features duckdb-engine,dashboard,grpc --lib server && cargo test --no-default-features --features duckdb-engine,dashboard,grpc --lib query_service && cargo test --no-default-features --features duckdb-engine,dashboard,grpc --lib query_snapshot_tests && cargo test --no-default-features --features duckdb-engine,dashboard,grpc --test read_path --test dashboard --test server
 
   # Every dependency is public: a clone with no GitHub credentials must fetch it.
   # Fetching is the proof; the other jobs compile every target.

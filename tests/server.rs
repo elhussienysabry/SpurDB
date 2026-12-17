@@ -41,7 +41,7 @@ impl Drop for Directory {
 }
 
 fn addresses() -> Vec<String> {
-    let listeners: Vec<_> = (0..5)
+    let listeners: Vec<_> = (0..6)
         .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
         .collect();
     listeners
@@ -66,6 +66,7 @@ fn start(dir: &Directory, name: &str, args: &[&str], addr: &[String]) -> Server 
         .kill_on_drop(true)
         .env("SPURDB_TABLE_FORMAT", "parquet")
         .env("SPURDB_WRITER_HOST", &addr[0])
+        .env("SPURDB_GRPC_ADDR", &addr[5])
         .env("SPURDB_QUERY_HOST", &addr[1])
         .env("SPURDB_QUERY_METRICS_HOST", &addr[2])
         .env("SPURDB_DASHBOARD_HOST", &addr[3])
@@ -173,6 +174,8 @@ async fn all_in_one_and_split_services_serve_and_drain() {
     healthy(&mut all, &addr[0]).await;
     healthy(&mut all, &addr[2]).await;
     healthy(&mut all, &addr[4]).await;
+    // The OTLP/gRPC listener is bound before HTTP starts serving.
+    tokio::net::TcpStream::connect(&addr[5]).await.unwrap();
     write(&addr[0]).await;
     query_and_dashboard(&addr).await;
     let metrics = reqwest::get(format!("http://{}/metrics", addr[0]))
@@ -240,6 +243,20 @@ async fn all_in_one_and_split_services_serve_and_drain() {
         .contains("Address already in use"));
     assert!(tokio::net::TcpStream::connect(&addr[0]).await.is_err());
     drop(occupied);
+
+    // A taken gRPC port aborts startup instead of serving HTTP without it.
+    let occupied_grpc = std::net::TcpListener::bind(&addr[5]).unwrap();
+    let mut failed = start(&dir, "occupied-grpc", &[], &addr);
+    let status = tokio::time::timeout(Duration::from_secs(10), failed.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!status.success());
+    assert!(std::fs::read_to_string(&failed.log)
+        .unwrap()
+        .contains("SPURDB_GRPC_ADDR"));
+    assert!(tokio::net::TcpStream::connect(&addr[0]).await.is_err());
+    drop(occupied_grpc);
 }
 
 #[test]

@@ -330,8 +330,11 @@ use opentelemetry_proto::tonic::common::v1::{
 use prost::Message;
 
 pub fn decode_protobuf(body: &[u8]) -> Result<Vec<Span>, DecodeError> {
-    let req = ExportTraceServiceRequest::decode(body)?;
+    convert_export(ExportTraceServiceRequest::decode(body)?)
+}
 
+/// The gRPC service hands over the decoded message, so it shares this and not a re-encode.
+pub fn convert_export(req: ExportTraceServiceRequest) -> Result<Vec<Span>, DecodeError> {
     let mut out = Vec::new();
     for rs in req.resource_spans {
         let resource_attributes = std::sync::Arc::new(

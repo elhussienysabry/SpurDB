@@ -23,7 +23,7 @@ By default the table is an Iceberg table: the namespace is the database name, th
 
 Both formats partition by the **UTC calendar day of each span's `start_time`**, the span's start time supplied by the client. Iceberg applies `day(start_time)` through the partition field `start_time_day`, producing paths such as `data/start_time_day=2026-11-17/`. The Parquet format uses `date=2026-11-17/` for the same UTC date.
 
-SpurDB converts the client's Unix nanoseconds to a timestamp in microseconds. The timestamp stays a timestamp in the table; only the partition path renders its UTC date as `YYYY-MM-DD`. `written_at` records when SpurDB processed the write request and does not determine the partition.
+SpurDB converts the client's Unix nanoseconds to a timestamp in microseconds. Bare-Parquet tables store it as a naive UTC `timestamp`; Iceberg tables store it as `timestamptz`, so filters such as `start_time > now() - INTERVAL '1 hour'` compare UTC instants and prune Iceberg data files before they are read. Only the partition path renders its UTC date as `YYYY-MM-DD`. `written_at` records when SpurDB processed the write request and does not determine the partition.
 
 For example, a span starting at `2026-02-10T23:30:00-08:00` has UTC start time `2026-02-11T07:30:00Z` and belongs to the `2026-02-11` partition, even if SpurDB receives it the next day:
 
@@ -202,7 +202,7 @@ SpurDB uses Arrow types in memory and Parquet types in storage; the table below 
 | string | `Utf8` | `string` |
 | int64 | `Int64` | `long` |
 | bool | `Boolean` | `boolean` |
-| timestamp | `Timestamp(Microsecond, None)`, UTC microseconds | `timestamp` |
+| timestamp | Parquet: `Timestamp(Microsecond, None)`; Iceberg: `Timestamp(Microsecond, Some("+00:00"))` | Parquet: `timestamp`; Iceberg: `timestamptz` |
 | list&lt;string&gt; | `List<Utf8>` | `list<string>` |
 | Map&lt;String, String&gt; | `Map<Utf8, Utf8>` | `map<string, string>` |
 | json | `Utf8` holding a JSON object (`{"input":12,"total":12}`) | `string` |

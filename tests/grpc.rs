@@ -95,6 +95,26 @@ async fn start(state: AppState) -> Running {
     }
 }
 
+async fn start_with_limit(state: AppState, limit: usize) -> Running {
+    let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = incoming.local_addr().unwrap();
+    let (stop, rx) = watch::channel(false);
+    let task = tokio::spawn(spurdb::writer::grpc::serve_with_decode_limit(
+        incoming,
+        state,
+        limit,
+        async move {
+            let mut rx = rx;
+            let _ = rx.wait_for(|s| *s).await;
+        },
+    ));
+    Running {
+        addr: addr.to_string(),
+        stop,
+        task,
+    }
+}
+
 async fn stop(server: Running) {
     let _ = server.stop.send(true);
     tokio::time::timeout(Duration::from_secs(10), server.task)
@@ -147,18 +167,28 @@ fn column(path: &Path, name: &str) -> Vec<String> {
     out
 }
 
-async fn rows(dir: &Path) -> Vec<(String, String, String)> {
-    let mut files = all_files(dir);
-    assert_eq!(files.len(), 1, "expected one Parquet file in {dir:?}");
-    let file = files.pop().unwrap();
-    let trace = column(&file, "trace_id");
-    let span = column(&file, "span_id");
-    let name = column(&file, "name");
+fn rows_in(file: &Path) -> Vec<(String, String, String)> {
+    let trace = column(file, "trace_id");
+    let span = column(file, "span_id");
+    let name = column(file, "name");
     trace
         .into_iter()
         .zip(span)
         .zip(name)
         .map(|((t, s), n)| (t, s, n))
+        .collect()
+}
+
+async fn rows(dir: &Path) -> Vec<(String, String, String)> {
+    let mut files = all_files(dir);
+    assert_eq!(files.len(), 1, "expected one Parquet file in {dir:?}");
+    rows_in(&files.pop().unwrap())
+}
+
+async fn all_rows(dir: &Path) -> Vec<(String, String, String)> {
+    all_files(dir)
+        .iter()
+        .flat_map(|file| rows_in(file))
         .collect()
 }
 
@@ -205,17 +235,29 @@ async fn a_malformed_id_is_invalid_argument_and_writes_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_over_the_decoding_limit_is_out_of_range() {
+async fn a_message_over_the_decoding_limit_is_resource_exhausted_without_retry_info() {
     let dir = tempdir("oversized");
-    let server = start(state(&dir, Some(8), permissive())).await;
-    let status = client(&server)
+    let server = start(state(&dir, Some(1024), permissive())).await;
+    let mut request = export(0x55, 0x66);
+    request.resource_spans[0].scope_spans[0].spans[0].name = "x".repeat(8192);
+
+    let plain = client(&server)
         .await
-        .export(export(0x55, 0x66))
+        .export(request.clone())
         .await
         .unwrap_err();
-    // Permanent: no retry hint, so an exporter does not loop on the same payload.
-    assert_eq!(status.code(), tonic::Code::OutOfRange);
-    assert!(status.details().is_empty());
+    assert_eq!(plain.code(), tonic::Code::ResourceExhausted);
+    assert!(plain.details().is_empty());
+
+    let gzip = client(&server)
+        .await
+        .send_compressed(CompressionEncoding::Gzip)
+        .export(request)
+        .await
+        .unwrap_err();
+    assert_eq!(gzip.code(), tonic::Code::ResourceExhausted);
+    assert!(gzip.details().is_empty());
+
     stop(server).await;
     assert!(all_files(&dir).is_empty());
 }
@@ -270,6 +312,32 @@ async fn gzip_requests_are_accepted() {
         .unwrap();
     stop(server).await;
     assert_eq!(rows(&dir).await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_gzip_exports_share_the_decode_limit() {
+    let dir = tempdir("decode-limit");
+    let server = start_with_limit(state(&dir, Some(1 << 20), permissive()), 1).await;
+    let addr = server.addr.clone();
+    let mut tasks = Vec::new();
+    for i in 1..=8u8 {
+        let addr = addr.clone();
+        tasks.push(tokio::spawn(async move {
+            let client = TraceServiceClient::connect(format!("http://{addr}"))
+                .await
+                .unwrap();
+            client
+                .send_compressed(CompressionEncoding::Gzip)
+                .export(export(i, i))
+                .await
+                .unwrap();
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    stop(server).await;
+    assert_eq!(all_rows(&dir).await.len(), 8);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

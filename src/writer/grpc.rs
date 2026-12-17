@@ -14,7 +14,16 @@ use opentelemetry_proto::tonic::collector::trace::v1::{
     ExportTraceServiceRequest, ExportTraceServiceResponse,
 };
 use prost::Message;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Instant;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tonic::body::Body;
+use tonic::codegen::http;
+use tonic::codegen::Service;
+use tonic::server::NamedService;
 use tonic::transport::server::TcpIncoming;
 use tonic::transport::Server;
 use tonic::{Code, Request, Response, Status};
@@ -55,10 +64,14 @@ impl TraceService for ExportHandler {
 impl ExportHandler {
     async fn export_inner(
         &self,
-        request: Request<ExportTraceServiceRequest>,
+        mut request: Request<ExportTraceServiceRequest>,
     ) -> Result<(), WriteError> {
-        check_rate_limit(&self.state)?;
+        // Tonic has already decoded the message; release the decode slot before acking.
+        request
+            .extensions_mut()
+            .remove::<Arc<OwnedSemaphorePermit>>();
         let message = request.into_inner();
+        check_rate_limit(&self.state)?;
         let bytes = message.encoded_len();
         let _admitted = admit(&self.state, bytes)?;
         let spans = crate::writer::decoder::convert_export(message).map_err(|e| {
@@ -132,6 +145,83 @@ struct RetryInfo {
     retry_delay: Option<prost_types::Duration>,
 }
 
+/// Tonic decodes a message before the handler checks rate limits or admission,
+/// so bound the memory held by concurrent decompressions and protobuf decodes.
+const MAX_CONCURRENT_DECODES: usize = 16;
+
+#[derive(Clone)]
+struct DecodeGuard<S> {
+    inner: S,
+    permits: Arc<Semaphore>,
+}
+
+impl<S> DecodeGuard<S> {
+    fn new(inner: S, limit: usize) -> Self {
+        Self {
+            inner,
+            permits: Arc::new(Semaphore::new(limit)),
+        }
+    }
+}
+
+impl<S: NamedService> NamedService for DecodeGuard<S> {
+    const NAME: &'static str = S::NAME;
+}
+
+impl<S> Service<http::Request<Body>> for DecodeGuard<S>
+where
+    S: Service<
+            http::Request<Body>,
+            Response = http::Response<Body>,
+            Error = std::convert::Infallible,
+        > + Clone
+        + Send
+        + 'static,
+    S::Future: Send + 'static,
+{
+    type Response = http::Response<Body>;
+    type Error = std::convert::Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut request: http::Request<Body>) -> Self::Future {
+        let permits = self.permits.clone();
+        let clone = self.inner.clone();
+        let mut inner = std::mem::replace(&mut self.inner, clone);
+        Box::pin(async move {
+            let permit = permits
+                .acquire_owned()
+                .await
+                .expect("decode semaphore is never closed");
+            request.extensions_mut().insert(Arc::new(permit));
+            let mut response = match inner.call(request).await {
+                Ok(response) => response,
+                Err(never) => match never {},
+            };
+            // Tonic reports an uncompressed message over the decoding limit as
+            // OUT_OF_RANGE, which OTLP exporters retry. Both size limits are
+            // permanent, so answer both as RESOURCE_EXHAUSTED without details.
+            if response
+                .headers()
+                .get(Status::GRPC_STATUS)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<i32>().ok())
+                == Some(Code::OutOfRange as i32)
+            {
+                response.headers_mut().insert(
+                    Status::GRPC_STATUS,
+                    http::HeaderValue::from_str(&(Code::ResourceExhausted as i32).to_string())
+                        .expect("a gRPC code is a valid header value"),
+                );
+            }
+            Ok(response)
+        })
+    }
+}
+
 /// Serves until `shutdown` resolves; the listener is already bound by the caller.
 pub async fn serve<F>(
     incoming: TcpIncoming,
@@ -139,15 +229,40 @@ pub async fn serve<F>(
     shutdown: F,
 ) -> Result<(), tonic::transport::Error>
 where
-    F: std::future::Future<Output = ()> + Send + 'static,
+    F: Future<Output = ()> + Send + 'static,
+{
+    serve_with_permits(incoming, state, MAX_CONCURRENT_DECODES, shutdown).await
+}
+
+#[cfg(any(test, feature = "test-util"))]
+pub async fn serve_with_decode_limit<F>(
+    incoming: TcpIncoming,
+    state: AppState,
+    limit: usize,
+    shutdown: F,
+) -> Result<(), tonic::transport::Error>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    serve_with_permits(incoming, state, limit, shutdown).await
+}
+
+async fn serve_with_permits<F>(
+    incoming: TcpIncoming,
+    state: AppState,
+    decode_limit: usize,
+    shutdown: F,
+) -> Result<(), tonic::transport::Error>
+where
+    F: Future<Output = ()> + Send + 'static,
 {
     // The same byte limit as HTTP, applied to the decompressed message.
-    let limit = state.max_body_bytes.unwrap_or(usize::MAX);
+    let body_limit = state.max_body_bytes.unwrap_or(usize::MAX);
     let service = TraceServiceServer::new(ExportHandler::new(state))
         .accept_compressed(tonic::codec::CompressionEncoding::Gzip)
-        .max_decoding_message_size(limit);
+        .max_decoding_message_size(body_limit);
     Server::builder()
-        .add_service(service)
+        .add_service(DecodeGuard::new(service, decode_limit))
         .serve_with_incoming_shutdown(incoming, shutdown)
         .await
 }
@@ -189,5 +304,126 @@ mod tests {
         ] {
             assert_eq!(status(error).code(), code);
         }
+    }
+
+    #[derive(Clone, Default)]
+    struct BlockingService {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        first_entered: Arc<tokio::sync::Notify>,
+        second_entered: Arc<tokio::sync::Notify>,
+        release_first: Arc<tokio::sync::Notify>,
+    }
+
+    impl Service<http::Request<Body>> for BlockingService {
+        type Response = http::Response<Body>;
+        type Error = std::convert::Infallible;
+        type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+        fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, request: http::Request<Body>) -> Self::Future {
+            let first = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let first_entered = self.first_entered.clone();
+            let second_entered = self.second_entered.clone();
+            let release_first = self.release_first.clone();
+            Box::pin(async move {
+                assert!(
+                    request
+                        .extensions()
+                        .get::<Arc<OwnedSemaphorePermit>>()
+                        .is_some(),
+                    "the guard must attach its decode permit"
+                );
+                if first {
+                    first_entered.notify_one();
+                    release_first.notified().await;
+                } else {
+                    second_entered.notify_one();
+                }
+                drop(request);
+                Ok(http::Response::new(Body::empty()))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_decode_guard_holds_a_permit_until_the_decode_finishes() {
+        let probe = BlockingService::default();
+        let guard = DecodeGuard::new(probe.clone(), 1);
+        let mut first_service = guard.clone();
+        let mut second_service = guard;
+        let first = tokio::spawn(async move {
+            first_service
+                .call(http::Request::builder().body(Body::empty()).unwrap())
+                .await
+        });
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            probe.first_entered.notified(),
+        )
+        .await
+        .expect("the first request did not start decoding");
+        let second = tokio::spawn(async move {
+            second_service
+                .call(http::Request::builder().body(Body::empty()).unwrap())
+                .await
+        });
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(200),
+                probe.second_entered.notified(),
+            )
+            .await
+            .is_err(),
+            "a second decode entered while the only permit was held"
+        );
+        probe.release_first.notify_one();
+        first.await.unwrap().unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            probe.second_entered.notified(),
+        )
+        .await
+        .expect("the second decode did not proceed after the first released its permit");
+        second.await.unwrap().unwrap();
+    }
+
+    #[derive(Clone)]
+    struct OutOfRange;
+
+    impl Service<http::Request<Body>> for OutOfRange {
+        type Response = http::Response<Body>;
+        type Error = std::convert::Infallible;
+        type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+        fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, _request: http::Request<Body>) -> Self::Future {
+            Box::pin(async { Ok(Status::out_of_range("message too large").into_http::<Body>()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_decode_guard_maps_out_of_range_to_resource_exhausted_without_details() {
+        let mut guard = DecodeGuard::new(OutOfRange, 1);
+        let response = guard
+            .call(http::Request::builder().body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            response
+                .headers()
+                .get(Status::GRPC_STATUS)
+                .and_then(|value| value.to_str().ok()),
+            Some((Code::ResourceExhausted as i32).to_string().as_str())
+        );
+        assert!(response
+            .headers()
+            .get(Status::GRPC_STATUS_DETAILS)
+            .is_none());
     }
 }

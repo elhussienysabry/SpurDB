@@ -771,11 +771,19 @@ fn usage_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, i64> {
     {
         return out;
     }
+    // A total already fixes the measurement; more buckets from another convention would
+    // contradict it. This also stops a later convention after one supplies a total.
+    if out.contains_key("total") {
+        return out;
+    }
     // Another convention only fills buckets GenAI left out, never `total`: a foreign total
     // can contradict input and output (GenAI 111 + 1201 with an OpenInference total of 848),
     // and `promote_usage` derives it from the buckets actually stored.
     let genai_filled = !out.is_empty();
     for &(key, name) in OPENINFERENCE_USAGE.iter().chain(CLAUDE_USAGE) {
+        if out.contains_key("total") {
+            break;
+        }
         if name == "total" && genai_filled {
             continue;
         }

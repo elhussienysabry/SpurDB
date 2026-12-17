@@ -471,6 +471,52 @@ fn a_second_convention_fills_only_the_buckets_genai_left_out() {
 }
 
 #[test]
+fn a_genai_total_suppresses_other_conventions() {
+    let mut s = Span {
+        trace_id: "t1".into(),
+        span_id: "s1".into(),
+        ..Default::default()
+    };
+    s.attributes
+        .insert("gen_ai.usage.total_tokens".into(), AnyValue::Int(848));
+    s.attributes
+        .insert("llm.token_count.completion".into(), AnyValue::Int(1201));
+
+    let c = convert(&s, 1_000).record.columns;
+    let Value::I64Map(usage) = &c["provided_usage_details"] else {
+        panic!("provided_usage_details missing");
+    };
+    assert_eq!(
+        usage,
+        &std::collections::HashMap::from([("total".to_string(), 848)]),
+        "the GenAI total must not gainsay another convention's output"
+    );
+}
+
+#[test]
+fn an_alias_total_suppresses_later_conventions() {
+    let mut s = Span {
+        trace_id: "t1".into(),
+        span_id: "s1".into(),
+        ..Default::default()
+    };
+    s.attributes
+        .insert("llm.token_count.total".into(), AnyValue::Int(848));
+    s.attributes
+        .insert("output_tokens".into(), AnyValue::Int(1201));
+
+    let c = convert(&s, 1_000).record.columns;
+    let Value::I64Map(usage) = &c["provided_usage_details"] else {
+        panic!("provided_usage_details missing");
+    };
+    assert_eq!(
+        usage,
+        &std::collections::HashMap::from([("total".to_string(), 848)]),
+        "Claude Code output must not join an OpenInference total"
+    );
+}
+
+#[test]
 fn a_malformed_explicit_object_falls_back_like_a_missing_one() {
     let mut s = Span {
         trace_id: "t1".into(),

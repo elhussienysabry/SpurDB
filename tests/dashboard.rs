@@ -6,7 +6,6 @@
 mod support;
 use support::flush_and_publish;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,7 +44,7 @@ fn span(trace: &str, id: &str, parent: &str, start_s: u64, attrs: Vec<(&str, Any
         start_time_unix_nano: start,
         end_time_unix_nano: start + 1_000_000_000,
         attributes: attrs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
-        resource_attributes: Arc::new(HashMap::new()),
+        resource_attributes: Arc::new(Default::default()),
         ..Default::default()
     }
 }

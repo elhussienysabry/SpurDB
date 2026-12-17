@@ -192,9 +192,7 @@ pub fn corpus_to_protobuf(body: &str) -> Option<Vec<u8>> {
         }
     }
 
-    fn kvs(
-        attrs: &std::collections::HashMap<String, crate::writer::otlp::AnyValue>,
-    ) -> Vec<KeyValue> {
+    fn kvs(attrs: &crate::writer::otlp::Attrs) -> Vec<KeyValue> {
         // Sorted: a fixture must not differ between runs.
         let mut keys: Vec<&String> = attrs.keys().collect();
         keys.sort();

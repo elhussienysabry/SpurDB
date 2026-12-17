@@ -56,6 +56,7 @@ pub struct WorkerConfig {
 
     pub schema_version: SchemaVersion,
     pub compression: Compression,
+    pub trace_id_bloom_filter: bool,
     pub ablate: crate::writer::diagnostics::ablate::Ablate,
 }
 
@@ -69,6 +70,7 @@ impl Default for WorkerConfig {
 
             schema_version: SchemaVersion::default(),
             compression: Compression::ZSTD(Default::default()),
+            trace_id_bloom_filter: false,
             ablate: crate::writer::diagnostics::ablate::Ablate::Off,
         }
     }
@@ -537,6 +539,7 @@ impl Worker {
                         batches: &batches,
                         compression: self.shared.config.compression,
                         schema_version: self.shared.config.schema_version,
+                        trace_id_bloom_filter: self.shared.config.trace_id_bloom_filter,
                     })
                 })?;
                 crate::common::telemetry::record_object_written(file.byte_len());

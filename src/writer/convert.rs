@@ -4,7 +4,7 @@
 //! One OTLP span to one complete trace-table record; columns in `docs/storage-and-data-models.md`.
 //! No catalog enrichment on the ack path.
 
-use crate::writer::otlp::{AnyValue, Span};
+use crate::writer::otlp::{AnyValue, Attrs, Span};
 use crate::writer::sink::RowOut;
 #[cfg(any(test, feature = "test-util"))]
 use crate::writer::sink::{RecordKey, SpanRecord, Table};
@@ -62,11 +62,11 @@ const PROMPT_NAME_KEYS: &[Key] = &[OBSERVATION_PROMPT_NAME, PROMPT_NAME];
 const PROMPT_VERSION_KEYS: &[Key] = &[OBSERVATION_PROMPT_VERSION, PROMPT_VERSION];
 const PROVIDER_KEYS: &[Key] = &["gen_ai.provider.name", "gen_ai.system", "ai.model.provider"];
 
-fn attr(attrs: &HashMap<String, AnyValue>, key: Key) -> Option<&AnyValue> {
+fn attr(attrs: &Attrs, key: Key) -> Option<&AnyValue> {
     attrs.get(key)
 }
 
-fn str_key(attrs: &HashMap<String, AnyValue>, key: Key) -> Option<String> {
+fn str_key(attrs: &Attrs, key: Key) -> Option<String> {
     attr(attrs, key).map(AnyValue::as_column_string)
 }
 
@@ -436,7 +436,7 @@ fn event_time(nanos: u64) -> String {
         .unwrap_or_default()
 }
 
-fn str_attr(attrs: &HashMap<String, AnyValue>, key: &str) -> Option<String> {
+fn str_attr(attrs: &Attrs, key: &str) -> Option<String> {
     attrs.get(key).map(|v| v.as_column_string())
 }
 
@@ -557,19 +557,19 @@ fn meaningful(v: &AnyValue) -> bool {
     }
 }
 
-fn str_meaningful<'a>(attrs: &'a HashMap<String, AnyValue>, key: &str) -> Option<&'a str> {
+fn str_meaningful<'a>(attrs: &'a Attrs, key: &str) -> Option<&'a str> {
     match attrs.get(key) {
         Some(AnyValue::Str(s)) if !s.is_empty() => Some(s),
         _ => None,
     }
 }
 
-fn vercel_op(attrs: &HashMap<String, AnyValue>, ops: &[&str]) -> bool {
+fn vercel_op(attrs: &Attrs, ops: &[&str]) -> bool {
     str_meaningful(attrs, "operation.name").is_some_and(|n| ops.iter().any(|op| n.starts_with(op)))
         || str_meaningful(attrs, "ai.operationId").is_some_and(|id| ops.contains(&id))
 }
 
-fn vercel_ai_type(attrs: &HashMap<String, AnyValue>) -> Option<&'static str> {
+fn vercel_ai_type(attrs: &Attrs) -> Option<&'static str> {
     let has_model = [
         OBSERVATION_MODEL,
         "ai.model.id",
@@ -642,10 +642,7 @@ fn model_parameters(span: &Span) -> Option<String> {
     }
 }
 
-fn vercel_ai_params(
-    a: &HashMap<String, AnyValue>,
-    explicit: Option<serde_json::Value>,
-) -> serde_json::Value {
+fn vercel_ai_params(a: &Attrs, explicit: Option<serde_json::Value>) -> serde_json::Value {
     use serde_json::Value as J;
     let first = |keys: &[&str]| {
         keys.iter()
@@ -729,7 +726,7 @@ fn js_string(v: &AnyValue) -> String {
     }
 }
 
-fn usage_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, i64> {
+fn usage_map(attrs: &Attrs) -> HashMap<String, i64> {
     if let Some(raw) = attr(attrs, OBSERVATION_USAGE) {
         if let Ok(serde_json::Value::Object(obj)) =
             serde_json::from_str::<serde_json::Value>(&raw.as_column_string())
@@ -814,7 +811,7 @@ fn usage_count(v: &AnyValue) -> Option<i64> {
     }
 }
 
-fn cost_map(attrs: &HashMap<String, AnyValue>) -> HashMap<String, f64> {
+fn cost_map(attrs: &Attrs) -> HashMap<String, f64> {
     // A malformed object falls back like a missing one, as usage already does.
     if let Some(raw) = attr(attrs, OBSERVATION_COST) {
         if let Ok(serde_json::Value::Object(obj)) =
@@ -861,7 +858,7 @@ fn promote_cost(provided: &HashMap<String, f64>) -> Option<HashMap<String, f64>>
     None
 }
 
-fn metadata_map(attrs: &HashMap<String, AnyValue>) -> std::collections::BTreeMap<String, String> {
+fn metadata_map(attrs: &Attrs) -> std::collections::BTreeMap<String, String> {
     attrs
         .iter()
         .filter_map(|(key, value)| {
@@ -873,7 +870,7 @@ fn metadata_map(attrs: &HashMap<String, AnyValue>) -> std::collections::BTreeMap
         .collect()
 }
 
-fn sorted(attrs: &HashMap<String, AnyValue>) -> Vec<(&String, &AnyValue)> {
+fn sorted(attrs: &Attrs) -> Vec<(&String, &AnyValue)> {
     let mut v: Vec<_> = attrs.iter().collect();
     v.sort_by(|a, b| a.0.cmp(b.0));
     v
@@ -905,10 +902,59 @@ fn input_output(span: &Span) -> (Option<Payload<'_>>, Option<Payload<'_>>) {
         return (input, output);
     }
     let (sdk_input, sdk_output) = sdk_input_output(span);
+    let input = input.or(sdk_input.map(Payload::Json));
+    let output = output.or(sdk_output.map(Payload::Json));
+    if input.is_some() && output.is_some() {
+        return (input, output);
+    }
+    // Only a missing side is materialized: a filled side costs no event JSON.
+    let (event_input, event_output) =
+        span_events_input_output(span, input.is_none(), output.is_none());
     (
-        input.or(sdk_input.map(Payload::Json)),
-        output.or(sdk_output.map(Payload::Json)),
+        input.or(event_input.map(Payload::Json)),
+        output.or(event_output.map(Payload::Json)),
     )
+}
+
+fn span_events_input_output(
+    span: &Span,
+    want_input: bool,
+    want_output: bool,
+) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+    use serde_json::Value as J;
+    let mut inputs = Vec::new();
+    let mut outputs = Vec::new();
+    for event in &span.events {
+        match event.name.as_str() {
+            "gen_ai.user.message" | "gen_ai.system.message" if want_input => {
+                inputs.push(span_event_json(event));
+            }
+            "gen_ai.assistant.message" | "gen_ai.choice" if want_output => {
+                outputs.push(span_event_json(event));
+            }
+            _ => {}
+        }
+    }
+    let input = (!inputs.is_empty()).then_some(J::Array(inputs));
+    let output = match outputs.len() {
+        0 => None,
+        1 => outputs.pop(),
+        _ => Some(J::Array(outputs)),
+    };
+    (input, output)
+}
+
+fn span_event_json(event: &crate::writer::otlp::SpanEvent) -> serde_json::Value {
+    use serde_json::Value as J;
+    let mut message = serde_json::Map::new();
+    message.insert("event.name".into(), J::String(event.name.clone()));
+    for (key, value) in sorted(&event.attributes) {
+        // The event's own name is authoritative, even if an attribute uses this key.
+        if key != "event.name" {
+            message.insert(key.clone(), value.to_json());
+        }
+    }
+    J::Object(message)
 }
 
 fn sdk_input_output(span: &Span) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
@@ -1031,7 +1077,7 @@ fn parse_json_payload(v: &serde_json::Value) -> Option<serde_json::Value> {
     }
 }
 
-fn livekit_input(a: &HashMap<String, AnyValue>) -> Option<serde_json::Value> {
+fn livekit_input(a: &Attrs) -> Option<serde_json::Value> {
     use serde_json::Value as J;
     let get = |k: &str| a.get(k).map(AnyValue::to_json);
     let truthy = |k: &str| get(k).filter(js_truthy);
@@ -1059,7 +1105,7 @@ fn livekit_input(a: &HashMap<String, AnyValue>) -> Option<serde_json::Value> {
     .or_else(|| get("lk.pii.function_tool.arguments"))
 }
 
-fn livekit_output(a: &HashMap<String, AnyValue>) -> Option<serde_json::Value> {
+fn livekit_output(a: &Attrs) -> Option<serde_json::Value> {
     let get = |k: &str| a.get(k).map(AnyValue::to_json).filter(js_truthy);
     [
         "lk.function_tool.output",
@@ -1072,9 +1118,7 @@ fn livekit_output(a: &HashMap<String, AnyValue>) -> Option<serde_json::Value> {
     .or_else(|| get("lk.pii.response.function_calls").filter(|c| c.as_str() != Some("[]")))
 }
 
-fn logfire_events(
-    a: &HashMap<String, AnyValue>,
-) -> Option<(Option<serde_json::Value>, Option<serde_json::Value>)> {
+fn logfire_events(a: &Attrs) -> Option<(Option<serde_json::Value>, Option<serde_json::Value>)> {
     use serde_json::Value as J;
     let events = match a.get("events")?.to_json() {
         J::String(s) => match serde_json::from_str(&s) {
@@ -1091,9 +1135,7 @@ fn logfire_events(
         .then(|| ((!inputs.is_empty()).then_some(J::Array(inputs)), choice))
 }
 
-fn genai_input_output(
-    a: &HashMap<String, AnyValue>,
-) -> Option<(Option<serde_json::Value>, Option<serde_json::Value>)> {
+fn genai_input_output(a: &Attrs) -> Option<(Option<serde_json::Value>, Option<serde_json::Value>)> {
     let get = |k: &str| a.get(k).map(AnyValue::to_json);
     let truthy = |v: &Option<serde_json::Value>| v.as_ref().is_some_and(js_truthy);
     let mut i = get("gen_ai.input.messages");
@@ -1174,10 +1216,7 @@ fn js_json_string(v: &serde_json::Value) -> String {
     }
 }
 
-fn sorted_prefix<'a>(
-    attrs: &'a HashMap<String, AnyValue>,
-    prefix: &str,
-) -> Vec<(&'a String, &'a AnyValue)> {
+fn sorted_prefix<'a>(attrs: &'a Attrs, prefix: &str) -> Vec<(&'a String, &'a AnyValue)> {
     let mut fields: Vec<_> = attrs
         .iter()
         .filter(|(key, _)| key.starts_with(prefix))
@@ -1187,7 +1226,7 @@ fn sorted_prefix<'a>(
 }
 
 fn key_path_pair(
-    a: &HashMap<String, AnyValue>,
+    a: &Attrs,
     input: &str,
     output: &str,
 ) -> Option<(Option<serde_json::Value>, Option<serde_json::Value>)> {

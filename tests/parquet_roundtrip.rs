@@ -9,7 +9,6 @@ use arrow::array::{Array, ListArray, StringArray, TimestampMicrosecondArray};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use spurdb::writer::convert::convert;
 use spurdb::writer::otlp::{AnyValue, Span};
-use std::collections::HashMap;
 use std::path::Path;
 use support::TestParquetWriter;
 
@@ -44,7 +43,7 @@ fn span(trace: &str, span_id: &str, name: &str) -> Span {
         start_time_unix_nano: 1_770_757_802_596_000_000,
         end_time_unix_nano: 1_770_757_803_796_000_000,
         attributes: attrs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
-        resource_attributes: std::sync::Arc::new(HashMap::new()),
+        resource_attributes: std::sync::Arc::new(Default::default()),
         scope_name: Some("test-sdk".into()),
         scope_version: Some("1.0".into()),
         ..Default::default()

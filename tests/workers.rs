@@ -31,7 +31,8 @@ fn span(id: &str) -> Span {
             "trace.observation.input".into(),
             AnyValue::Str("original".into()),
         )]
-        .into(),
+        .into_iter()
+        .collect(),
         ..Default::default()
     }
 }
@@ -951,7 +952,8 @@ async fn worker_and_reference_parquet_files_agree_on_every_stored_column() {
                     AnyValue::Str("test".into()),
                 ),
             ]
-            .into(),
+            .into_iter()
+            .collect(),
         );
         input.push(row);
     }

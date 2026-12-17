@@ -868,7 +868,79 @@ mod tests {
         let version: String = conn
             .query_row("SELECT version()", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, "v2.0.0");
+        assert_eq!(version, "v2.0.1");
+    }
+
+    // DuckDB 2.0.0 held every file it read ahead open, two fds each, and failed this under macOS's default 256 (#64).
+    #[test]
+    fn a_full_scan_of_many_files_fits_a_256_soft_fd_limit() {
+        const CHILD: &str = "SPURDB_TEST_FD_LIMIT_SCAN_DIR";
+        const FILES: usize = 512;
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let glob = std::path::Path::new(&dir).join("*.parquet");
+            let conn = duckdb::Connection::open_in_memory().unwrap();
+            let rows: i64 = conn
+                .query_row(
+                    &format!("SELECT count(*) FROM read_parquet('{}')", glob.display()),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(rows, FILES as i64 * 10);
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("spurdb-fd-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = duckdb::Connection::open_in_memory().unwrap();
+        for i in 0..FILES {
+            conn.execute_batch(&format!(
+                "COPY (SELECT range AS i, 'span' || range AS name FROM range(10)) TO '{}' (FORMAT parquet)",
+                dir.join(format!("{i}.parquet")).display()
+            ))
+            .unwrap();
+        }
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+            0
+        );
+        let low = libc::rlimit {
+            rlim_cur: 256.min(limit.rlim_max),
+            rlim_max: limit.rlim_max,
+        };
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "query_service::duckdb_engine::tests::a_full_scan_of_many_files_fits_a_256_soft_fd_limit",
+                "--test-threads=1",
+            ])
+            .env(CHILD, &dir);
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            child.pre_exec(move || {
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &low) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+        let out = child.output().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "child did not run the test: {stdout}"
+        );
     }
 
     #[test]
@@ -1067,19 +1139,27 @@ mod tests {
 
     #[test]
     fn the_s3_secret_refreshes_its_credentials() {
-        let c = duckdb::Connection::open_in_memory().unwrap();
+        // DuckDB 2.0.1 redacts refresh_info; only that field is printed, never the credentials.
+        let cfg = duckdb::Config::default()
+            .with("allow_unredacted_secrets", "true")
+            .unwrap();
+        let c = duckdb::Connection::open_in_memory_with_flags(cfg).unwrap();
         c.execute_batch("INSTALL httpfs; LOAD httpfs; INSTALL aws; LOAD aws;")
             .unwrap();
         let sql = S3_SECRET.replacen("credential_chain", "credential_chain, VALIDATION 'none'", 1);
         c.execute_batch(&sql).unwrap();
         let s: String = c
             .query_row(
-                "SELECT secret_string FROM duckdb_secrets() WHERE type = 's3' AND provider = 'credential_chain'",
+                "SELECT secret_string FROM duckdb_secrets(redact := false) WHERE type = 's3' AND provider = 'credential_chain'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(s.contains("'refresh': auto"), "{s}");
+        let refresh = s
+            .split(';')
+            .find(|kv| kv.starts_with("refresh_info="))
+            .unwrap_or("no refresh_info");
+        assert!(refresh.contains("'refresh': auto"), "{refresh}");
     }
 
     #[test]

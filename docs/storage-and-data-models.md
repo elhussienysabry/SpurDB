@@ -49,6 +49,8 @@ Both the writer and query service support external catalogs. Set `SPURDB_ICEBERG
 
 To write plain Parquet files instead of an Iceberg table, set `SPURDB_TABLE_FORMAT=parquet`. Use the same storage path and format for the writer and query service. The writer and the query service both support a local path, Amazon S3 and Google Cloud Storage in either format. See [storage path](configurations.md#storage-path).
 
+With `SPURDB_TRACE_ID_BLOOM_FILTER=on`, new data files carry a Parquet bloom filter on `trace_id`, in both formats. It is off by default because the filter adds bytes and encode time to every file. Trace IDs are effectively random, so a file's `min`/`max` statistics cannot skip it for an equality lookup; the bloom filter lets a reader skip row groups that cannot contain the requested trace. The filter is written per row group and adds a small footer cost, not an extra file.
+
 ## Terminology
 
 A **trace** captures one complete execution, such as an agent handling a user request. A **span** captures one operation within that execution, such as an LLM call, retrieval, or tool call. One trace can contain many spans:
@@ -135,8 +137,8 @@ SpurDB maintains schema versions for the trace table. The current build supports
 | `usage_details` | — | json | `provided_usage_details` plus `total` when absent, summed across all buckets with int64 saturation |
 | `user_id` | — | string | `user.id`, else `trace.user.id` |
 | `version` | — | string | `trace.version`, else *resource* `service.version` |
-| `input` | — | string | Explicit `trace.observation.input` or SDK-specific prompt mapping; strings are stored verbatim, other values as JSON text (OTLP bytes become hex text). An explicit input overrides SDK input independently of output. |
-| `output` | — | string | Explicit `trace.observation.output` or SDK-specific completion mapping; encoded like `input` |
+| `input` | — | string | Explicit `trace.observation.input`, SDK-specific prompt mapping, then `gen_ai.user.message` / `gen_ai.system.message` span events; strings are stored verbatim, other values as JSON text (OTLP bytes become hex text). An explicit input overrides SDK input independently of output. |
+| `output` | — | string | Explicit `trace.observation.output`, SDK-specific completion mapping, then `gen_ai.assistant.message` / `gen_ai.choice` span events; encoded like `input` |
 | `metadata` | — | Map&lt;String, String&gt; | `trace.observation.metadata.<path>` attributes keyed by path (`user.plan`); scalar values become text, structured values become JSON text, and bytes become hex. Keys are sorted; absent metadata is null |
 | `attributes` | — | Map&lt;String, String&gt; | Custom and standard span attributes outside the flattened payload, scalar alias, and explicit metadata mappings (for example, `http.response.status_code`, `gen_ai.tool.call.id`, `error.type`). Encoded like `metadata`. Null when no such attributes remain |
 | `resource_attributes` | — | Map&lt;String, String&gt; | Every *resource* attribute (`host.name`, `cloud.region`, `service.namespace`, …), encoded like `metadata` |
@@ -150,7 +152,7 @@ The wire request uses OpenTelemetry's trace schema; this table is SpurDB's stora
 
 JSON `bytesValue` attributes are decoded from base64 into bytes, matching protobuf. Both encodings store byte-valued input/output as hexadecimal text. Nested byte attributes are decoded the same way. Malformed known fields or invalid trace/span IDs reject the entire request before any rows are written.
 
-SpurDB maps SDK attributes such as `gen_ai.input.messages` and `gen_ai.output.messages` into the trace table's `input` and `output` columns. Each explicit `trace.observation.input` or `trace.observation.output` takes precedence for its own column. For example, explicit input and an SDK output populate both columns. When both an explicit and a secondary input are sent, only the explicit input is stored; the secondary input is omitted from `attributes` even if its value differs.
+SpurDB maps SDK attributes such as `gen_ai.input.messages` and `gen_ai.output.messages` into the trace table's `input` and `output` columns. Each explicit `trace.observation.input` or `trace.observation.output` takes precedence for its own column. For example, explicit input and an SDK output populate both columns. When both an explicit and a secondary input are sent, only the explicit input is stored; the secondary input is omitted from `attributes` even if its value differs. When no attribute fills a side, OTLP span events fill it: `gen_ai.user.message` and `gen_ai.system.message` become `input`, and `gen_ai.assistant.message` and `gen_ai.choice` become `output`, each as a JSON object with `event.name` and its attributes. `input` is always an array, in event order; a single output event is stored as an object and several are stored as an array.
 
 ### Deduplication
 

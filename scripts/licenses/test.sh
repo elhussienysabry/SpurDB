@@ -157,7 +157,7 @@ fi
 grep -q 'Rust toolchain changed' failure.log
 cmp before.txt notices.txt
 bash scripts/licenses/release.sh release/LICENSE.third-party ui.txt aarch64-apple-darwin
-grep -q '^deny --locked --exclude-dev --features jemalloc,duckdb-bundled,dashboard --target aarch64-apple-darwin --config deny-release.toml check licenses' cargo.calls
+grep -q '^deny --locked --exclude-dev --features jemalloc,duckdb-bundled,dashboard,grpc --target aarch64-apple-darwin --config deny-release.toml check licenses' cargo.calls
 grep -q 'Copyright 2026 Onehouse' release/LICENSE.third-party
 grep -qx RUST-STANDARD-LIBRARY release/LICENSE.rust-standard-library.html
 cp release/LICENSE.third-party release-before.txt

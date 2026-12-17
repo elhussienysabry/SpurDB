@@ -12,12 +12,16 @@ use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans, Span};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use prost::Message;
 use spurdb::writer::endpoint::{router, Admission, AppState};
+use spurdb::writer::local_storage::LocalStorage;
 use spurdb::writer::rate_limiter::{RateLimitConfig, RateLimiter};
+use spurdb::writer::sink::SinkError;
+use spurdb::writer::storage_writer::StorageWriter;
 use spurdb::writer::workers::{WorkerConfig, Workers};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::watch;
+use std::time::{Duration, Instant};
+use tokio::sync::{watch, Semaphore};
 use tonic::codec::CompressionEncoding;
 use tonic::transport::server::TcpIncoming;
 use tower::ServiceExt;
@@ -39,12 +43,62 @@ fn tempdir(tag: &str) -> PathBuf {
 }
 
 fn state(dir: &Path, max_body_bytes: Option<usize>, rate: RateLimitConfig) -> AppState {
+    let writer = Workers::from_url(dir.to_str().unwrap(), None, worker_config()).unwrap();
+    state_with_writer(writer, max_body_bytes, rate)
+}
+
+fn state_with_writer(
+    writer: Workers,
+    max_body_bytes: Option<usize>,
+    rate: RateLimitConfig,
+) -> AppState {
     AppState {
-        writer: Workers::from_url(dir.to_str().unwrap(), None, worker_config()).unwrap(),
+        writer,
         max_body_bytes,
         metrics: None,
         rate_limiter: Arc::new(RateLimiter::new(rate)),
         admission: None,
+    }
+}
+
+#[derive(Clone)]
+struct GateStorage {
+    inner: LocalStorage,
+    entered: Arc<AtomicUsize>,
+    release: Arc<Semaphore>,
+    fail: Arc<AtomicBool>,
+}
+
+impl GateStorage {
+    fn new(dir: &Path) -> Self {
+        Self {
+            inner: LocalStorage::new(dir),
+            entered: Arc::new(AtomicUsize::new(0)),
+            release: Arc::new(Semaphore::new(0)),
+            fail: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    async fn wait_for_uploads(&self, count: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while self.entered.load(Ordering::SeqCst) < count {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("an upload should start");
+    }
+}
+
+#[async_trait::async_trait]
+impl StorageWriter for GateStorage {
+    async fn write(&self, path: &str, bytes: Vec<u8>) -> Result<(), SinkError> {
+        self.entered.fetch_add(1, Ordering::SeqCst);
+        self.release.acquire().await.unwrap().forget();
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(SinkError::Storage("injected upload failure".into()));
+        }
+        self.inner.write(path, bytes).await
     }
 }
 
@@ -204,6 +258,11 @@ async fn grpc_and_http_write_the_same_rows() {
         .unwrap()
         .into_inner();
     assert!(response.partial_success.is_none());
+    assert_eq!(
+        rows(&grpc_dir).await.len(),
+        1,
+        "export must be durable before shutdown"
+    );
     stop(server).await;
 
     let http_state = state(&http_dir, Some(1 << 20), permissive());
@@ -230,8 +289,8 @@ async fn a_malformed_id_is_invalid_argument_and_writes_nothing() {
     request.resource_spans[0].scope_spans[0].spans[0].span_id = vec![0; 8];
     let status = client(&server).await.export(request).await.unwrap_err();
     assert_eq!(status.code(), tonic::Code::InvalidArgument);
-    stop(server).await;
     assert!(all_files(&dir).is_empty(), "a rejected batch wrote a file");
+    stop(server).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -258,8 +317,8 @@ async fn a_message_over_the_decoding_limit_is_resource_exhausted_without_retry_i
     assert_eq!(gzip.code(), tonic::Code::ResourceExhausted);
     assert!(gzip.details().is_empty());
 
-    stop(server).await;
     assert!(all_files(&dir).is_empty());
+    stop(server).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -297,6 +356,7 @@ async fn a_rate_limited_export_carries_retry_info() {
     assert_eq!(any.type_url, "type.googleapis.com/google.rpc.RetryInfo");
     let retry = RetryInfo::decode(any.value.as_slice()).unwrap();
     assert!(retry.retry_delay.unwrap().seconds >= 1);
+    assert!(all_files(&dir).is_empty());
     stop(server).await;
 }
 
@@ -310,8 +370,12 @@ async fn gzip_requests_are_accepted() {
         .export(export(0x99, 0xaa))
         .await
         .unwrap();
+    assert_eq!(
+        rows(&dir).await.len(),
+        1,
+        "export must be durable before shutdown"
+    );
     stop(server).await;
-    assert_eq!(rows(&dir).await.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -336,8 +400,8 @@ async fn concurrent_gzip_exports_share_the_decode_limit() {
     for task in tasks {
         task.await.unwrap();
     }
-    stop(server).await;
     assert_eq!(all_rows(&dir).await.len(), 8);
+    stop(server).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -355,5 +419,102 @@ async fn admission_is_shared_with_http() {
         .await
         .unwrap_err();
     assert_eq!(status.code(), tonic::Code::Unavailable);
+    assert!(all_files(&dir).is_empty());
+    stop(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delayed_flush_is_durable_when_export_returns() {
+    let dir = tempdir("delayed");
+    let writer = Workers::from_url(
+        dir.to_str().unwrap(),
+        None,
+        WorkerConfig {
+            threads: 2,
+            max_bytes: 1 << 20,
+            max_delay: Duration::from_millis(150),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let server = start(state_with_writer(writer, Some(1 << 20), permissive())).await;
+    let mut client = client(&server).await;
+    let started = Instant::now();
+    client.export(export(0xa1, 0xa2)).await.unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(100),
+        "export returned before the delayed flush: {elapsed:?}"
+    );
+    assert_eq!(
+        rows(&dir).await.len(),
+        1,
+        "file must be durable when export returns, before shutdown"
+    );
+    stop(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_upload_failure_is_not_acknowledged_as_success() {
+    let dir = tempdir("upload-failure");
+    let storage = GateStorage::new(&dir);
+    storage.fail.store(true, Ordering::SeqCst);
+    let workers = Workers::with_storage(Arc::new(storage.clone()), worker_config()).unwrap();
+    let server = start(state_with_writer(
+        workers.clone(),
+        Some(1 << 20),
+        permissive(),
+    ))
+    .await;
+    let addr = server.addr.clone();
+    let call = tokio::spawn(async move {
+        let mut client = TraceServiceClient::connect(format!("http://{addr}"))
+            .await
+            .unwrap();
+        client.export(export(0xc1, 0xc2)).await
+    });
+    storage.wait_for_uploads(1).await;
+    assert!(
+        !call.is_finished(),
+        "export acknowledged before upload finished"
+    );
+    storage.release.add_permits(1);
+    let status = call.await.unwrap().unwrap_err();
+    assert_eq!(status.code(), tonic::Code::Unavailable);
+    assert!(all_files(&dir).is_empty(), "failed upload left a file");
+    assert_eq!(workers.buffered_bytes(), 0);
+    stop(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_an_export_does_not_drop_buffered_spans() {
+    let dir = tempdir("cancel");
+    let storage = GateStorage::new(&dir);
+    let workers = Workers::with_storage(Arc::new(storage.clone()), worker_config()).unwrap();
+    let server = start(state_with_writer(
+        workers.clone(),
+        Some(1 << 20),
+        permissive(),
+    ))
+    .await;
+    let addr = server.addr.clone();
+    let call = tokio::spawn(async move {
+        let mut client = TraceServiceClient::connect(format!("http://{addr}"))
+            .await
+            .unwrap();
+        client.export(export(0xe1, 0xe2)).await
+    });
+    storage.wait_for_uploads(1).await;
+    call.abort();
+    assert!(call.await.unwrap_err().is_cancelled());
+    storage.release.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while workers.buffered_bytes() > 0 || all_files(&dir).is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("cancelled export's buffered spans must still become durable");
+    assert_eq!(rows(&dir).await.len(), 1);
     stop(server).await;
 }

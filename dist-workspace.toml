@@ -16,7 +16,7 @@ allow-dirty = ["ci"]
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
 # Ship only the server.
 binaries = { "*" = ["spurdb"] }
-features = ["jemalloc", "duckdb-bundled", "dashboard"]
+features = ["jemalloc", "duckdb-bundled", "dashboard", "grpc"]
 auto-includes = false
 include = ["README.md", "LICENSE.txt", "NOTICE", "LICENSE.third-party", "LICENSE.rust-standard-library.html"]
 # Pinned to SHAs per CI policy; resolved from v6/v8/v7 on 2026-11-03.

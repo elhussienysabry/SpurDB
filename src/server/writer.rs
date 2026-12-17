@@ -60,6 +60,7 @@ pub async fn prepare(
         max_buffered_bytes: config.batch.max_buffered_bytes,
         schema_version: config.sink.schema_version,
         compression: codec,
+        trace_id_bloom_filter: config.sink.trace_id_bloom_filter,
         ablate,
     };
     let uploads = Arc::new(crate::writer::upload_limiter::UploadLimiter::new(

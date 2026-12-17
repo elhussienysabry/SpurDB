@@ -2,7 +2,8 @@ These notices cover libduckdb-sys's bundled duckdb.tar.gz: its third_party
 directories, license files elsewhere in the tree (ALP), and code in src/ that
 names its origin only in prose (robin-hood-hashing, calccrypto's uint128_t,
 tomykaira's base64, PostgreSQL's interval_mul, CPython's long-to-decimal
-conversion, Apache Arrow nanoarrow). Cargo license scanners do
+conversion, Apache Arrow nanoarrow), and the Unicode Consortium data the icu
+extension's generated tables come from. Cargo license scanners do
 not inspect that archive. duckdb.sh also prints the notices embedded in the
 archive's source files (scripts/licenses/source-notices.py).
 
@@ -18,3 +19,9 @@ add that origin's license and record the files in source.json. Preserve copyrigh
 and attribution text; select Apache-2.0 for Mbed TLS and BSD-3-Clause for zstd.
 The Mbed TLS section contains its Apache license, excluding the GPL alternative.
 Review newly added or changed code before updating the version and archive hash.
+
+From 2.0.1 the source archive contains the icu extension, whose generated
+tables come from CLDR, the UCD and ICU's time zone data; source.json lists
+each table's upstream notices under generated_data_sources. Release builds
+enable duckdb/bundled without bundled-icu, so icu is not compiled in; the
+query service installs and loads it at runtime.

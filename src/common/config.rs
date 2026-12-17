@@ -80,6 +80,8 @@ pub struct SinkConfig {
     pub table: TableLocation,
     /// `SPURDB_TRACE_TABLE_COMPRESSION`
     pub compression: Compression,
+    /// `SPURDB_TRACE_ID_BLOOM_FILTER`. Off by default: the filter adds bytes and encode time.
+    pub trace_id_bloom_filter: bool,
     pub iceberg: Option<IcebergConfig>,
     /// `SPURDB_MULTIPART_THRESHOLD_BYTES`. Multipart loses `PutMode::Create`.
     pub multipart_threshold_bytes: Option<usize>,
@@ -201,6 +203,7 @@ impl Config {
                 )?,
                 schema_version: schema_version()?,
                 compression: compression("SPURDB_TRACE_TABLE_COMPRESSION")?,
+                trace_id_bloom_filter: on_off("SPURDB_TRACE_ID_BLOOM_FILTER", false)?,
                 iceberg: iceberg_config(&table)?,
                 table,
                 multipart_threshold_bytes: multipart_threshold()?,
@@ -221,7 +224,7 @@ impl Config {
     /// One-line startup summary.
     pub fn summary(&self) -> String {
         format!(
-            "addr={} grpc={} out={} batch={}ms/{}B compression={:?} \
+            "addr={} grpc={} out={} batch={}ms/{}B compression={:?} bloom={} \
              max_body={} rate_limit={}/s burst {} otlp={} multipart={}",
             self.server.addr,
             self.server.grpc_addr.as_deref().unwrap_or("off"),
@@ -229,6 +232,11 @@ impl Config {
             self.batch.max_delay.as_millis(),
             self.batch.max_bytes,
             self.sink.compression,
+            if self.sink.trace_id_bloom_filter {
+                "on"
+            } else {
+                "off"
+            },
             match self.limits.max_body_bytes {
                 Some(b) => format!("{b}B"),
                 None => "off".into(),
@@ -1031,6 +1039,7 @@ mod tests {
             "SPURDB_WRITER_BATCH_TIMEOUT_MS",
             "SPURDB_BATCH_MAX_BYTES",
             "SPURDB_TRACE_TABLE_COMPRESSION",
+            "SPURDB_TRACE_ID_BLOOM_FILTER",
             "SPURDB_MAX_BODY_BYTES",
             "SPURDB_MAX_IN_FLIGHT_BYTES",
             "SPURDB_MAX_BUFFERED_BYTES",
@@ -1412,6 +1421,28 @@ mod tests {
             });
         }
         with_env(&[("SPURDB_TRACE_TABLE_COMPRESSION", "gzip")], || {
+            assert!(matches!(
+                Config::from_env(&storage()),
+                Err(ConfigError::Invalid { .. })
+            ));
+        });
+    }
+
+    #[test]
+    fn trace_id_bloom_filter_is_opt_in() {
+        with_env(&[], || {
+            let c = Config::from_env(&storage()).unwrap();
+            assert!(!c.sink.trace_id_bloom_filter);
+            assert!(c.summary().contains("bloom=off"));
+        });
+        for v in ["on", "true", "1", "yes"] {
+            with_env(&[("SPURDB_TRACE_ID_BLOOM_FILTER", v)], || {
+                let c = Config::from_env(&storage()).unwrap();
+                assert!(c.sink.trace_id_bloom_filter, "{v:?}");
+                assert!(c.summary().contains("bloom=on"));
+            });
+        }
+        with_env(&[("SPURDB_TRACE_ID_BLOOM_FILTER", "maybe")], || {
             assert!(matches!(
                 Config::from_env(&storage()),
                 Err(ConfigError::Invalid { .. })

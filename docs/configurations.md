@@ -99,6 +99,7 @@ Use the same values in the writer and the query service.
 | `SPURDB_TRACE_TABLE_NAME` | `traces_table` | Table directory and, for Iceberg, the table name. 1 to 128 letters, digits or `_`. The SQL name stays `traces` |
 | `SPURDB_TRACE_TABLE_COMPRESSION` | `zstd` | Data-file compression: `zstd`, `zstd:<level>` (1 to 22), `lz4` or `none`. Dictionary encoding is always enabled |
 | `SPURDB_TRACE_TABLE_SCHEMA_VERSION` | `V1` | Trace schema version. Only `V1` (43 columns) is supported |
+| `SPURDB_TRACE_ID_BLOOM_FILTER` | `off` | Write a Parquet bloom filter on `trace_id`, so a reader can skip row groups that cannot hold a requested trace. It adds bytes and encode time to every file, so it is opt-in. See [benchmarks](benchmarks.md#trace-id-bloom-filters) |
 
 ## Iceberg catalog and commits
 

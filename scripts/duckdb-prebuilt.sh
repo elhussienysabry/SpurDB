@@ -15,12 +15,12 @@ dir=${1:?usage: $0 <dir> [target-triple]}
 target=${2:-$(rustc -vV | sed -n 's/^host: //p')}
 
 # Must match the DuckDB that libduckdb-sys pins; checked below.
-version=v2.0.0
+version=v2.0.1
 case "$target" in
-  x86_64-unknown-linux-gnu) asset=linux-amd64 sha=112d62c980f5447cd303a70b3dacbc09acd41ccb4ef6d154e8629f543a0f8568 ;;
-  aarch64-unknown-linux-gnu) asset=linux-arm64 sha=8171b4842e68a85b2e82b342d3bf7b542a88fd6666e0c18438d7b459012494ee ;;
-  aarch64-apple-darwin) asset=osx-arm64 sha=c3a571e6d4a0da97534c631df463ab13c07f8cf78049625f5df936b7beaab9ce ;;
-  x86_64-apple-darwin) asset=osx-amd64 sha=7e6101ddc8de73e8dcc66f790e658e07891165d026992b40ceba20e50b01f8ec ;;
+  x86_64-unknown-linux-gnu) asset=linux-amd64 sha=2d5655fd5948dfb0cd16df5fc8f7cdf0b37948374cf0629af995cf4a5e3a4c82 ;;
+  aarch64-unknown-linux-gnu) asset=linux-arm64 sha=3d581ff935f1836363cc459e640737cdc1892ab3ed69e74853e93f01d9d071f0 ;;
+  aarch64-apple-darwin) asset=osx-arm64 sha=adaada35202db67d010b06277320aa700f1313d9997b549a948349c9fd749a41 ;;
+  x86_64-apple-darwin) asset=osx-amd64 sha=c4458122a44182f8e790d2b1e731139d7f8437ce0b14fe5a0e461612979db76b ;;
   *) echo "duckdb-prebuilt: no prebuilt DuckDB for $target" >&2; exit 1 ;;
 esac
 

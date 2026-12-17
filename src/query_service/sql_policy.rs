@@ -9,9 +9,8 @@ use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use sqlparser::ast::{
-    DataType, DescribeAlias, Expr, FunctionArguments, Ident, ObjectName, ObjectNamePart, Query,
-    Select, SetExpr, Statement, TableAlias, TableFactor, TimezoneInfo, TypedString, Value,
-    ValueWithSpan, VisitMut, VisitorMut, With,
+    DescribeAlias, Expr, Ident, ObjectName, ObjectNamePart, Query, Select, SetExpr, Statement,
+    TableAlias, TableFactor, Value, ValueWithSpan, VisitMut, VisitorMut, With,
 };
 use sqlparser::dialect::GenericDialect;
 use sqlparser::keywords::Keyword;
@@ -118,7 +117,6 @@ struct Scoper {
     pending_withs: Vec<Option<With>>,
     traces_query: Query,
     latest_query: Query,
-    now_literal: String,
 }
 
 impl Scoper {
@@ -241,25 +239,11 @@ impl VisitorMut for Scoper {
                     f.name
                 )));
             };
-            let name = ident.value.to_ascii_lowercase();
-            if !ALLOWED_FUNCTIONS.contains(&name.as_str()) {
+            if !ALLOWED_FUNCTIONS.contains(&ident.value.to_ascii_lowercase().as_str()) {
                 return ControlFlow::Break(ReadError::Rejected(format!(
                     "function not allowed: {}",
                     f.name
                 )));
-            }
-            let no_args = match &f.args {
-                FunctionArguments::None => true,
-                FunctionArguments::List(args) => args.args.is_empty() && args.clauses.is_empty(),
-                FunctionArguments::Subquery(_) => false,
-            };
-            // One literal lets DuckDB push a constant bound into the file scan.
-            if no_args && (name == "now" || name == "current_timestamp") {
-                *expr = Expr::TypedString(TypedString {
-                    data_type: DataType::Timestamp(None, TimezoneInfo::None),
-                    value: Value::SingleQuotedString(self.now_literal.clone()).into(),
-                    uses_odbc_syntax: false,
-                });
             }
         }
         ControlFlow::Continue(())
@@ -404,9 +388,6 @@ fn scope(mut query: Box<Query>) -> Result<String, ReadError> {
         pending_withs: Vec::new(),
         traces_query: traces_query(),
         latest_query: latest_query(),
-        now_literal: chrono::Utc::now()
-            .format("%Y-%m-%d %H:%M:%S%.6f")
-            .to_string(),
     };
     if let ControlFlow::Break(err) = VisitMut::visit(query.as_mut(), &mut scoper) {
         return Err(err);
@@ -593,27 +574,6 @@ mod tests {
         ] {
             ok(sql);
         }
-    }
-
-    #[test]
-    fn now_and_current_timestamp_become_one_literal() {
-        let out = ok(
-            "SELECT now(), current_timestamp, now() - INTERVAL '1 hour' FROM traces \
-             WHERE start_time > CURRENT_TIMESTAMP - INTERVAL '1 day'",
-        );
-        let lower = out.to_ascii_lowercase();
-        assert!(!lower.contains("now"), "{out}");
-        assert!(!lower.contains("current_timestamp"), "{out}");
-        let first = out
-            .split("TIMESTAMP '")
-            .nth(1)
-            .expect("a timestamp literal");
-        let literal = first.split('\'').next().expect("a closing quote");
-        assert_eq!(
-            out.matches(&format!("TIMESTAMP '{literal}'")).count(),
-            4,
-            "{out}"
-        );
     }
 
     #[test]

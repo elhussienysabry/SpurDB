@@ -1078,7 +1078,7 @@ async fn now_interval_prunes_files_that_cannot_match() {
             name: "llm-call".into(),
             start_time_unix_nano: start,
             end_time_unix_nano: start + 1_000_000,
-            resource_attributes: Arc::new(HashMap::new()),
+            resource_attributes: Arc::new(Default::default()),
             ..Default::default()
         };
         sink.append(&[convert(&s, 1_000 + i as i64).record])
@@ -1110,14 +1110,22 @@ async fn now_interval_prunes_files_that_cannot_match() {
         .collect();
 
     for sql in [
-        "SELECT * FROM traces WHERE start_time > now() - INTERVAL '1 day'",
-        "SELECT * FROM traces WHERE start_time > current_timestamp - INTERVAL '1 day'",
+        "SELECT * FROM traces WHERE start_time > now() - INTERVAL '1 day'".to_string(),
+        "SELECT * FROM traces WHERE start_time > current_timestamp - INTERVAL '1 day'".to_string(),
     ] {
-        let got = scoped(&engine, sql)
+        let got = scoped(&engine, &sql)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
         assert_eq!(count(&got), 1, "{sql}");
     }
+    let cutoff = chrono::DateTime::from_timestamp_micros((now as i64 - day as i64) / 1_000)
+        .unwrap()
+        .format("%Y-%m-%d %H:%M:%S%.6f");
+    let literal = format!("SELECT * FROM traces WHERE start_time > TIMESTAMP '{cutoff}'");
+    let got = scoped(&engine, &literal)
+        .await
+        .unwrap_or_else(|e| panic!("{literal}: {e:?}"));
+    assert_eq!(count(&got), 1, "{literal}");
 
     for (original, hidden) in old.iter().zip(&hidden) {
         std::fs::rename(hidden, original).expect("restore");
@@ -2391,6 +2399,79 @@ async fn parquet_rejects_unsupported_schema_metadata_and_accepts_legacy_v1() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_existing_naive_timestamp_table_is_still_readable() {
+    use iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
+    use iceberg::TableCreation;
+
+    let dir = tempdir("iceberg-old-timestamps");
+    let catalog = memory_catalog(&format!("file://{}", dir.display()))
+        .await
+        .unwrap();
+    ensure_namespace(catalog.as_ref(), NS).await.unwrap();
+    let current = spurdb::writer::iceberg::table::iceberg_schema_pub().unwrap();
+    let mut fields = current.as_struct().fields().to_vec();
+    for (i, (name, _)) in spurdb::common::schema::v1().iter().enumerate() {
+        if spurdb::common::schema::is_time_column(name) {
+            fields[i] = Arc::new(NestedField::optional(
+                i as i32 + 1,
+                *name,
+                Type::Primitive(PrimitiveType::Timestamp),
+            ));
+        }
+    }
+    let old = Schema::builder()
+        .with_schema_id(0)
+        .with_fields(fields)
+        .build()
+        .unwrap();
+    catalog
+        .create_table(
+            &NamespaceIdent::new(NS.into()),
+            TableCreation::builder()
+                .name(TABLE.into())
+                .partition_spec(spurdb::writer::iceberg::table::partition_spec(&old).unwrap())
+                .schema(old)
+                .properties(HashMap::from([
+                    ("spurdb.table-version".to_string(), "2".to_string()),
+                    (
+                        spurdb::common::schema::VERSION_METADATA_KEY.to_string(),
+                        "V1".to_string(),
+                    ),
+                ]))
+                .build(),
+        )
+        .await
+        .unwrap();
+    let engine = DuckDbEngine::iceberg(Arc::clone(&catalog), ident())
+        .await
+        .expect("reading an older table stays supported");
+    assert_eq!(rows(&engine, "SELECT * FROM traces").await, 0);
+    assert_eq!(
+        rows(
+            &engine,
+            "SELECT * FROM traces WHERE start_time > now() - INTERVAL '1 day'"
+        )
+        .await,
+        0
+    );
+    let err = TestIcebergWriter::new(
+        catalog,
+        NS,
+        TABLE,
+        spurdb::common::schema::SchemaVersion::V1,
+        std::time::Duration::ZERO,
+    )
+    .await
+    .err()
+    .expect("an older table must be refused for writing");
+    assert!(
+        err.to_string().contains("spurdb.table-version=2")
+            && err.to_string().contains("this build needs 3"),
+        "{err}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn iceberg_writer_and_query_agree_on_schema_versions() {
     for version in [None, Some("V1"), Some("V2")] {
         let dir = tempdir(&format!("iceberg-schema-{}", version.unwrap_or("legacy")));
@@ -2399,7 +2480,7 @@ async fn iceberg_writer_and_query_agree_on_schema_versions() {
             .unwrap();
         ensure_namespace(catalog.as_ref(), NS).await.unwrap();
         let schema = spurdb::writer::iceberg::table::iceberg_schema_pub().unwrap();
-        let mut properties = HashMap::from([("spurdb.table-version".to_string(), "2".to_string())]);
+        let mut properties = HashMap::from([("spurdb.table-version".to_string(), "3".to_string())]);
         if let Some(version) = version {
             properties.insert(
                 spurdb::common::schema::VERSION_METADATA_KEY.into(),

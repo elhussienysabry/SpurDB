@@ -310,21 +310,10 @@ impl Builder {
     }
 }
 
-fn json_map<V: std::fmt::Display>(m: &std::collections::HashMap<String, V>) -> String {
-    // Keys are client data: serialise properly.
-    let sorted: BTreeMap<&str, String> =
-        m.iter().map(|(k, v)| (k.as_str(), v.to_string())).collect();
-    let mut s = String::from("{");
-    for (i, (k, v)) in sorted.iter().enumerate() {
-        if i > 0 {
-            s.push(',');
-        }
-        s.push_str(&serde_json::to_string(k).unwrap_or_else(|_| "\"\"".into()));
-        s.push(':');
-        s.push_str(v);
-    }
-    s.push('}');
-    s
+fn json_map<V: serde::Serialize>(m: &std::collections::HashMap<String, V>) -> String {
+    // Keys are client data: serialise properly. Non-finite floats become null, never `inf`.
+    let sorted: BTreeMap<&str, &V> = m.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    serde_json::to_string(&sorted).expect("a map of numbers always serialises")
 }
 
 pub struct ColumnWriter {
@@ -526,6 +515,27 @@ mod schema_tests {
             written_at_micros: written_at,
             columns,
         }]
+    }
+
+    #[test]
+    fn non_finite_cost_values_serialise_to_valid_json() {
+        let mut costs = HashMap::new();
+        costs.insert("input".to_string(), f64::INFINITY);
+        costs.insert("total".to_string(), f64::NAN);
+        let mut records = records("s1", 1_000, None);
+        records[0]
+            .columns
+            .insert("cost_details", Value::F64Map(costs));
+        let batches = build(&records).unwrap();
+        let column = batches[0].batch.column_by_name("cost_details").unwrap();
+        let json = column
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+            .unwrap()
+            .value(0);
+        let parsed: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed["input"], serde_json::Value::Null);
+        assert_eq!(parsed["total"], serde_json::Value::Null);
     }
 
     #[test]

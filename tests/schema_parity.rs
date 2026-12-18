@@ -493,6 +493,17 @@ fn cost_details_is_a_json_object() {
         AnyValue::Str("not json".into()),
     )]);
     assert_eq!(col(&s, "provided_cost_details"), None);
+
+    let s = minimal(vec![(
+        "trace.observation.cost_details",
+        AnyValue::Str(r#"{"input":1.7e308,"output":1.7e308}"#.into()),
+    )]);
+    assert_eq!(cost(&s), None, "a non-finite total is left unpromoted");
+    let Some(Value::F64Map(provided)) = col(&s, "provided_cost_details") else {
+        panic!("expected the provided cost map to survive")
+    };
+    assert_eq!(provided.get("input"), Some(&1.7e308));
+    assert_eq!(provided.get("output"), Some(&1.7e308));
 }
 
 fn usage(span: &Span) -> HashMap<String, i64> {

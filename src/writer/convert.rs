@@ -804,6 +804,9 @@ fn promote_cost(provided: &HashMap<String, f64>) -> Option<HashMap<String, f64>>
     if provided.keys().all(|k| k == "input" || k == "output") {
         let total = provided.get("input").copied().unwrap_or(0.0)
             + provided.get("output").copied().unwrap_or(0.0);
+        if !total.is_finite() {
+            return None;
+        }
         out.insert("total".into(), total);
         return Some(out);
     }

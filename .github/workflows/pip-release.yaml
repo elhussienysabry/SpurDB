@@ -7,7 +7,8 @@ name: pip release
 # Only a manual run uploads: to TestPyPI, or to PyPI when asked. Both use PyPI Trusted
 # Publishing, so the repository holds no upload token. A pull request that changes the
 # packaging builds and tests the wheels and uploads nothing. For a release, run this on the
-# release tag so PyPI and the GitHub Release come from the same commit.
+# release tag so PyPI and the GitHub Release come from the same commit. Pick `none` to build
+# and test the wheels without uploading.
 
 on:
   workflow_dispatch:
@@ -15,7 +16,7 @@ on:
       index:
         description: Where to upload the wheels
         type: choice
-        options: [testpypi, pypi]
+        options: [testpypi, pypi, none]
         default: testpypi
   pull_request:
     paths:

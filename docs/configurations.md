@@ -149,7 +149,7 @@ A write request returns `200` after its data files and recovery markers are dura
 | `SPURDB_QUERY_SERVICE_CACHE_MAX_FILE_HANDLES` | `1000` | Open remote-file handles kept in the cache. Size it to at least the data files a typical query reads after partition pruning |
 | `SPURDB_QUERY_SERVICE_CACHE_MAX_METADATA_FILES` | `1000` | Remote files whose metadata is kept in the cache. Size it like the file-handle limit |
 
-The four cache-sizing settings apply only when file caching is on.
+The four cache-sizing settings apply only when file caching is on. If DuckDB's `cache_httpfs` extension is unavailable for the platform, SpurDB logs a warning and starts without file caching.
 
 ## Dashboard
 

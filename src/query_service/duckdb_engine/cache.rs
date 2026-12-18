@@ -89,6 +89,16 @@ fn settings(
 }
 
 pub(super) fn configure(conn: &Connection) -> Result<Option<String>, ReadError> {
+    configure_with(conn, |conn| {
+        conn.execute_batch("INSTALL cache_httpfs FROM community; LOAD cache_httpfs;")
+            .map_err(engine_err)
+    })
+}
+
+fn configure_with(
+    conn: &Connection,
+    load_cache_extension: impl FnOnce(&Connection) -> Result<(), ReadError>,
+) -> Result<Option<String>, ReadError> {
     let default_memory = crate::common::compute_resources::default_byte_budget();
     let duckdb_memory = default_memory.saturating_mul(4);
     if duckdb_memory < BLOCK_BYTES {
@@ -99,9 +109,7 @@ pub(super) fn configure(conn: &Connection) -> Result<Option<String>, ReadError> 
     if !crate::common::config::on_off("SPURDB_QUERY_FILE_CACHING_ENABLED", true)
         .map_err(engine_err)?
     {
-        conn.execute_batch(&format!("SET GLOBAL memory_limit = '{duckdb_memory}B'; SET GLOBAL parquet_metadata_cache = true;"))
-            .map_err(engine_err)?;
-        return Ok(None);
+        return disable_file_cache(conn, duckdb_memory);
     }
     let root = directory(&crate::common::config::string(
         "SPURDB_QUERY_CACHE_DIR",
@@ -132,11 +140,24 @@ pub(super) fn configure(conn: &Connection) -> Result<Option<String>, ReadError> 
         max_file_handles,
         max_metadata_files,
     )?;
-    conn.execute_batch("INSTALL cache_httpfs FROM community; LOAD cache_httpfs;")
-        .map_err(engine_err)?;
+    if let Err(error) = load_cache_extension(conn) {
+        tracing::warn!(%error, "reader file caching unavailable; continuing without cache_httpfs");
+        return disable_file_cache(conn, duckdb_memory);
+    }
     conn.execute_batch(&sql).map_err(engine_err)?;
     tracing::info!(cache_dir = %root, memory_bytes = memory, duckdb_memory_bytes = duckdb_memory, reserved_disk_bytes = reserve, max_file_handles, max_metadata_files, "reader memory and disk data caches configured");
     Ok(Some(root))
+}
+
+fn disable_file_cache(
+    conn: &Connection,
+    duckdb_memory: usize,
+) -> Result<Option<String>, ReadError> {
+    conn.execute_batch(&format!(
+        "SET GLOBAL memory_limit = '{duckdb_memory}B'; SET GLOBAL parquet_metadata_cache = true;"
+    ))
+    .map_err(engine_err)?;
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -322,6 +343,49 @@ mod tests {
                         assert!(metadata);
                     },
                 );
+            },
+        );
+    }
+
+    #[test]
+    fn a_missing_cache_extension_falls_back_to_no_file_cache() {
+        isolated_environment_test(
+            "a_missing_cache_extension_falls_back_to_no_file_cache",
+            || {
+                let root = tempdir();
+                temp_env::with_vars(
+                    [
+                        ("SPURDB_QUERY_FILE_CACHING_ENABLED", Some("on")),
+                        ("SPURDB_QUERY_CACHE_DIR", Some(root.to_str().unwrap())),
+                    ],
+                    || {
+                        let conn = Connection::open_in_memory().unwrap();
+                        let configured = configure_with(&conn, |_| {
+                            Err(ReadError::Internal("extension unavailable".into()))
+                        })
+                        .unwrap();
+                        assert_eq!(configured, None);
+                        let loaded: bool = conn
+                            .query_row(
+                                "SELECT count(*) > 0 FROM duckdb_settings() WHERE name = 'cache_httpfs_type'",
+                                [],
+                                |row| row.get(0),
+                            )
+                            .unwrap();
+                        let metadata: bool = conn
+                            .query_row(
+                                "SELECT current_setting('parquet_metadata_cache')",
+                                [],
+                                |row| row.get(0),
+                            )
+                            .unwrap();
+                        let one: i64 = conn.query_row("SELECT 1", [], |row| row.get(0)).unwrap();
+                        assert!(!loaded);
+                        assert!(metadata);
+                        assert_eq!(one, 1);
+                    },
+                );
+                std::fs::remove_dir_all(root).unwrap();
             },
         );
     }

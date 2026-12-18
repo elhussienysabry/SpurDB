@@ -43,3 +43,24 @@ fn the_released_image_installs_this_version_and_compiles_nothing() {
     );
     assert!(!read("pyproject.toml").contains("\"profile\""));
 }
+
+fn release_features(file: &str) -> Vec<String> {
+    let contents = read(file);
+    let list = contents
+        .lines()
+        .find_map(|line| line.strip_prefix("features = ["))
+        .unwrap_or_else(|| panic!("{file} has no features list"))
+        .strip_suffix(']')
+        .unwrap_or_else(|| panic!("{file} features list is not closed"));
+    list.split(',')
+        .map(|feature| feature.trim().trim_matches('"').to_string())
+        .collect()
+}
+
+#[test]
+fn the_wheel_and_release_archives_ship_the_same_features_including_grpc() {
+    let wheel = release_features("pyproject.toml");
+    let release = release_features("dist-workspace.toml");
+    assert_eq!(wheel, release);
+    assert!(wheel.iter().any(|feature| feature == "grpc"));
+}

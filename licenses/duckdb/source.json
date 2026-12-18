@@ -1,9 +1,9 @@
 {
   "crate": "libduckdb-sys",
-  "version": "1.20000.2",
+  "version": "1.20001.0",
   "archive": "duckdb.tar.gz",
-  "sha256": "14f16777c569dd0090db7c80dc7a1eba8ffbb36cf3f6e008dd9c002356162c29",
-  "upstream_revision": "d54cbbe3df17e8e5ce68312f483b4155836112aa",
+  "sha256": "ac16c8bac0a0ac4d6bda450a4d0eb98dc80698ae61a2c62e3e0d643e27882b6e",
+  "upstream_revision": "8d78114e90a53823803660bf821f6073ac87da8c",
   "upstream_license_files": [
     "LICENSE",
     "third_party/brotli/LICENSE",
@@ -47,6 +47,25 @@
     "src/include/duckdb/common/arrow/nanoarrow/nanoarrow.h",
     "src/common/types/uhugeint.cpp",
     "extension/core_functions/aggregate/algebraic/avg.cpp",
-    "src/common/types/bignum.cpp"
+    "src/common/types/bignum.cpp",
+    "extension/icu/collation/generated/collation_data.cpp",
+    "extension/icu/datetime/generated/tz_data.cpp"
+  ],
+  "generated_data_sources": [
+    {
+      "file": "extension/icu/collation/generated/collation_data.cpp",
+      "sources": [
+        "https://github.com/unicode-org/cldr/blob/release-48/LICENSE",
+        "https://www.unicode.org/Public/17.0.0/ucd/ReadMe.txt",
+        "https://www.unicode.org/license.txt"
+      ]
+    },
+    {
+      "file": "extension/icu/datetime/generated/tz_data.cpp",
+      "sources": [
+        "https://github.com/unicode-org/icu-data/blob/main/tzdata/icunew/2026f/44/zoneinfo64.txt",
+        "https://github.com/unicode-org/icu-data/blob/main/LICENSE"
+      ]
+    }
   ]
 }

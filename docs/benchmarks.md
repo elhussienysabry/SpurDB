@@ -77,6 +77,14 @@ One client issued 102 back-to-back executions per pattern on each table, alterna
 
 Both patterns include the day predicates shown in [Workload and validation](#workload-and-validation). These single-client latencies are separate from the 50-client throughput measurement. Memory and disk data caches were warm; there was no query-result cache.
 
+### Trace ID bloom filters
+
+With `SPURDB_TRACE_ID_BLOOM_FILTER=on`, new data files carry a Parquet bloom filter on `trace_id` with a 1% false-positive probability; the default is off. The cost and gain below are why it is opt-in. Trace IDs are effectively random, so a file's `min`/`max` statistics cannot skip it for an equality lookup; the filter lets the reader skip a row group when it proves the trace is absent.
+
+On a local synthetic table of 1,000,000 spans with random 128-bit trace IDs, in 100 ZSTD Parquet files of 10,000 spans each (253 MB), the filter added 0.3 MB (0.12%) to the files and 9% to encode time. A warm `SELECT count(input) FROM read_parquet(…) WHERE trace_id = '…'` over all 100 files took 13.5 ms without the filter and 6.9 ms with it (49% lower, median of 10 runs). DuckDB scanned 1 of 100 row groups and read 3.1 MB instead of 50.6 MB. This is a local, warm-cache measurement of the filter itself; it is not directly comparable to the S3 numbers above.
+
+`tests/read_path.rs` uses DuckDB's `parquet_bloom_probe` to assert that the filter excludes a non-matching row group, `tests/iceberg.rs` asserts that the Iceberg writer keeps the filter in its data file when it is enabled, and the writer's unit tests assert that the default files carry none.
+
 ### Concurrent query throughput
 
 The throughput workload used ten distinct trace IDs and the six-column projection. Fifty clients issued back-to-back queries to keep the query service busy; these latency numbers include queueing at that concurrency. For the 12 GB table, we excluded 15 warm-up executions per query, then measured 60 executions per query: 600 queries over a 21.1-second window.

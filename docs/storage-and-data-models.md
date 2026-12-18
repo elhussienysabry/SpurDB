@@ -23,7 +23,7 @@ By default the table is an Iceberg table: the namespace is the database name, th
 
 Both formats partition by the **UTC calendar day of each span's `start_time`**, the span's start time supplied by the client. Iceberg applies `day(start_time)` through the partition field `start_time_day`, producing paths such as `data/start_time_day=2026-11-17/`. The Parquet format uses `date=2026-11-17/` for the same UTC date.
 
-SpurDB converts the client's Unix nanoseconds to a timestamp in microseconds. The timestamp stays a timestamp in the table; only the partition path renders its UTC date as `YYYY-MM-DD`. `written_at` records when SpurDB processed the write request and does not determine the partition.
+SpurDB converts the client's Unix nanoseconds to a timestamp in microseconds. Bare-Parquet tables store it as a naive UTC `timestamp`; Iceberg tables store it as `timestamptz`, so filters such as `start_time > now() - INTERVAL '1 hour'` compare UTC instants and prune Iceberg data files before they are read. Only the partition path renders its UTC date as `YYYY-MM-DD`. `written_at` records when SpurDB processed the write request and does not determine the partition.
 
 For example, a span starting at `2026-02-10T23:30:00-08:00` has UTC start time `2026-02-11T07:30:00Z` and belongs to the `2026-02-11` partition, even if SpurDB receives it the next day:
 
@@ -48,6 +48,8 @@ Both the writer and query service support external catalogs. Set `SPURDB_ICEBERG
 ### Plain Parquet format
 
 To write plain Parquet files instead of an Iceberg table, set `SPURDB_TABLE_FORMAT=parquet`. Use the same storage path and format for the writer and query service. The writer and the query service both support a local path, Amazon S3 and Google Cloud Storage in either format. See [storage path](configurations.md#storage-path).
+
+With `SPURDB_TRACE_ID_BLOOM_FILTER=on`, new data files carry a Parquet bloom filter on `trace_id`, in both formats. It is off by default because the filter adds bytes and encode time to every file. Trace IDs are effectively random, so a file's `min`/`max` statistics cannot skip it for an equality lookup; the bloom filter lets a reader skip row groups that cannot contain the requested trace. The filter is written per row group and adds a small footer cost, not an extra file.
 
 ## Terminology
 
@@ -118,7 +120,7 @@ SpurDB maintains schema versions for the trace table. The current build supports
 | `prompt_version` | — | int64 | `trace.observation.prompt.version`, else `trace.prompt.version` |
 | `provided_cost_details` | — | json | Numeric fields from the `trace.observation.cost_details` JSON object; non-numeric values are dropped and negative numbers are retained |
 | `provided_model_name` | — | string | `trace.observation.model.name`, `gen_ai.response.model`, `ai.model.id`, `gen_ai.request.model`, `llm.response.model`, `llm.model_name` or `model` |
-| `provided_usage_details` | — | json | Non-negative numeric fields from the `trace.observation.usage_details` JSON object, retaining its keys and truncating to int64; otherwise normalized `gen_ai.usage.<k>` attributes. A valid explicit object suppresses fallback, even when empty |
+| `provided_usage_details` | — | json | Non-negative numeric fields from the `trace.observation.usage_details` JSON object, retaining its keys and truncating to int64; otherwise normalized `gen_ai.usage.<k>` attributes: `prompt_tokens` becomes `input`, `completion_tokens` becomes `output`, and any other `<k>_tokens` becomes `<k>`. When several attributes normalize to one key, the first valid value of `<k>`, then `prompt_tokens` or `completion_tokens`, then `<k>_tokens` is stored. A valid explicit object suppresses fallback, even when empty |
 | `release` | — | string | `trace.release` |
 | `scope_name` | — | string | OTLP instrumentation scope name |
 | `scope_version` | — | string | OTLP instrumentation scope version |
@@ -135,8 +137,8 @@ SpurDB maintains schema versions for the trace table. The current build supports
 | `usage_details` | — | json | `provided_usage_details` plus `total` when absent, summed across all buckets with int64 saturation |
 | `user_id` | — | string | `user.id`, else `trace.user.id` |
 | `version` | — | string | `trace.version`, else *resource* `service.version` |
-| `input` | — | string | Explicit `trace.observation.input` or SDK-specific prompt mapping; strings are stored verbatim, other values as JSON text (OTLP bytes become hex text). An explicit input overrides SDK input independently of output. |
-| `output` | — | string | Explicit `trace.observation.output` or SDK-specific completion mapping; encoded like `input` |
+| `input` | — | string | Explicit `trace.observation.input`, SDK-specific prompt mapping, then `gen_ai.user.message` / `gen_ai.system.message` span events; strings are stored verbatim, other values as JSON text (OTLP bytes become hex text). An explicit input overrides SDK input independently of output. |
+| `output` | — | string | Explicit `trace.observation.output`, SDK-specific completion mapping, then `gen_ai.assistant.message` / `gen_ai.choice` span events; encoded like `input` |
 | `metadata` | — | Map&lt;String, String&gt; | `trace.observation.metadata.<path>` attributes keyed by path (`user.plan`); scalar values become text, structured values become JSON text, and bytes become hex. Keys are sorted; absent metadata is null |
 | `attributes` | — | Map&lt;String, String&gt; | Custom and standard span attributes outside the flattened payload, scalar alias, and explicit metadata mappings (for example, `http.response.status_code`, `gen_ai.tool.call.id`, `error.type`). Encoded like `metadata`. Null when no such attributes remain |
 | `resource_attributes` | — | Map&lt;String, String&gt; | Every *resource* attribute (`host.name`, `cloud.region`, `service.namespace`, …), encoded like `metadata` |
@@ -150,7 +152,7 @@ The wire request uses OpenTelemetry's trace schema; this table is SpurDB's stora
 
 JSON `bytesValue` attributes are decoded from base64 into bytes, matching protobuf. Both encodings store byte-valued input/output as hexadecimal text. Nested byte attributes are decoded the same way. Malformed known fields or invalid trace/span IDs reject the entire request before any rows are written.
 
-SpurDB maps SDK attributes such as `gen_ai.input.messages` and `gen_ai.output.messages` into the trace table's `input` and `output` columns. Each explicit `trace.observation.input` or `trace.observation.output` takes precedence for its own column. For example, explicit input and an SDK output populate both columns. When both an explicit and a secondary input are sent, only the explicit input is stored; the secondary input is omitted from `attributes` even if its value differs.
+SpurDB maps SDK attributes such as `gen_ai.input.messages` and `gen_ai.output.messages` into the trace table's `input` and `output` columns. Each explicit `trace.observation.input` or `trace.observation.output` takes precedence for its own column. For example, explicit input and an SDK output populate both columns. When both an explicit and a secondary input are sent, only the explicit input is stored; the secondary input is omitted from `attributes` even if its value differs. When no attribute fills a side, OTLP span events fill it: `gen_ai.user.message` and `gen_ai.system.message` become `input`, and `gen_ai.assistant.message` and `gen_ai.choice` become `output`, each as a JSON object with `event.name` and its attributes. `input` is always an array, in event order; a single output event is stored as an object and several are stored as an array.
 
 ### Deduplication
 
@@ -200,7 +202,7 @@ SpurDB uses Arrow types in memory and Parquet types in storage; the table below 
 | string | `Utf8` | `string` |
 | int64 | `Int64` | `long` |
 | bool | `Boolean` | `boolean` |
-| timestamp | `Timestamp(Microsecond, None)`, UTC microseconds | `timestamp` |
+| timestamp | Parquet: `Timestamp(Microsecond, None)`; Iceberg: `Timestamp(Microsecond, Some("+00:00"))` | Parquet: `timestamp`; Iceberg: `timestamptz` |
 | list&lt;string&gt; | `List<Utf8>` | `list<string>` |
 | Map&lt;String, String&gt; | `Map<Utf8, Utf8>` | `map<string, string>` |
 | json | `Utf8` holding a JSON object (`{"input":12,"total":12}`) | `string` |

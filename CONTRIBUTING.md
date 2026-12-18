@@ -44,7 +44,7 @@ git config core.hooksPath .githooks
 bash scripts/local-e2e/run.sh parquet
 ```
 
-The smoke test builds the server, writes a trace file, reads it back and stops. Its first run compiles DuckDB and can take several minutes. It also accepts `iceberg` and `iceberg-rest`. It listens on ports 14318 to 14323, which `LOCAL_E2E_PORT` moves, and leaves its data in a temporary directory whose path it prints.
+The smoke test builds the server, writes a trace file, reads it back and stops. Its first run compiles DuckDB and can take several minutes. It also accepts `iceberg` and `iceberg-rest`. It listens on ports 14318 to 14324, which `LOCAL_E2E_PORT` moves, and leaves its data in a temporary directory whose path it prints.
 
 To run the server from the checkout, build the dashboard and use `cargo run`. Without the dashboard build the server still compiles, and `/` serves a frontend-not-built page. The server uses the default ports and creates `./spurdb-read-cache` in the current directory; see [Start the server](README.md#start-the-server) to change either:
 
@@ -56,7 +56,7 @@ cargo run --release --bin spurdb -- start-server --storage-path ./spurdb-data
 
 ## Local development stack
 
-One script builds the dashboard and the server, starts all services, loads one synthetic trace and runs a UI smoke check. It prints the service addresses and runs until Ctrl-C. The UI is on `127.0.0.1:8080` and the other listeners are on ports 24318 to 24322. Stop any SpurDB server already on 8080 first, or move the stack: on macOS the script can bind `127.0.0.1:8080` beside a server listening on all interfaces, and then answers that address in its place.
+One script builds the dashboard and the server, starts all services, loads one synthetic trace and runs a UI smoke check. It prints the service addresses and runs until Ctrl-C. The UI is on `127.0.0.1:8080` and the other listeners are on ports 24318 to 24323. Stop any SpurDB server already on 8080 first, or move the stack: on macOS the script can bind `127.0.0.1:8080` beside a server listening on all interfaces, and then answers that address in its place.
 
 ```bash
 bash scripts/local-dashboard/up.sh
@@ -95,12 +95,12 @@ cargo fmt --all --check
 cargo clippy --no-default-features --all-targets --features "$F" -- -D warnings
 cargo check --no-default-features --lib --features read
 cargo test --no-default-features --features "$F"
-cargo clippy --no-default-features --all-targets --features duckdb-engine,dashboard -- -D warnings
-cargo clippy --no-default-features --lib --bins --features profile,jemalloc,duckdb-engine,dashboard -- -D warnings
-cargo test --no-default-features --features duckdb-engine,dashboard --lib query_service
-cargo test --no-default-features --features duckdb-engine,dashboard --lib query_snapshot_tests
-cargo test --no-default-features --features duckdb-engine,dashboard --lib server
-cargo test --no-default-features --features duckdb-engine,dashboard --test read_path --test dashboard --test server
+cargo clippy --no-default-features --all-targets --features duckdb-engine,dashboard,grpc -- -D warnings
+cargo clippy --no-default-features --lib --bins --features profile,jemalloc,duckdb-engine,dashboard,grpc -- -D warnings
+cargo test --no-default-features --features duckdb-engine,dashboard,grpc --lib query_service
+cargo test --no-default-features --features duckdb-engine,dashboard,grpc --lib query_snapshot_tests
+cargo test --no-default-features --features duckdb-engine,dashboard,grpc --lib server
+cargo test --no-default-features --features duckdb-engine,dashboard,grpc --test read_path --test dashboard --test server
 ```
 
 Every cargo command passes `--no-default-features` and names its features. The default features compile DuckDB from source, which is what `cargo install` ships; the checks use `duckdb-engine`, which links DuckDB's prebuilt library instead. `SPURDB_HOOK_SKIP_DUCKDB=1 git commit` skips the last six commands locally, and CI still runs them.

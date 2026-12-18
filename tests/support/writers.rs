@@ -25,6 +25,7 @@ pub struct FileFixture {
     batches: Vec<RecordBatch>,
     compression: Compression,
     schema_version: SchemaVersion,
+    trace_id_bloom_filter: bool,
     id: String,
     sequence: u64,
 }
@@ -36,6 +37,7 @@ impl FileFixture {
             batches: vec![],
             compression: Compression::ZSTD(Default::default()),
             schema_version,
+            trace_id_bloom_filter: false,
             id: spurdb::writer::sink::writer_id(),
             sequence: 0,
         }
@@ -62,6 +64,7 @@ impl FileFixture {
                 batches: &batches,
                 compression: self.compression,
                 schema_version: self.schema_version,
+                trace_id_bloom_filter: self.trace_id_bloom_filter,
             })?);
         }
         Ok((rows, files))
@@ -171,6 +174,10 @@ impl TestIcebergWriter {
         self.files.compression = compression;
         self
     }
+    pub fn with_trace_id_bloom_filter(mut self, on: bool) -> Self {
+        self.files.trace_id_bloom_filter = on;
+        self
+    }
     pub fn append(&mut self, records: &[SpanRecord]) -> Result<(), SinkError> {
         self.files.append(records)
     }
@@ -264,6 +271,7 @@ pub async fn write_uncommitted_files(
                 batches: &batches,
                 compression,
                 schema_version: SchemaVersion::V1,
+                trace_id_bloom_filter: false,
             },
         )?;
         spurdb::writer::object_storage::ObjectStorage::from_file_io(table.file_io().clone())

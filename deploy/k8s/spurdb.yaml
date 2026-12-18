@@ -44,6 +44,8 @@ spec:
           ports:
             - name: otlp-http
               containerPort: 4318
+            - name: otlp-grpc
+              containerPort: 4317
             - name: flight-sql
               containerPort: 8815
             - name: dashboard
@@ -110,6 +112,9 @@ spec:
     - name: otlp-http
       port: 4318
       targetPort: otlp-http
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
     - name: flight-sql
       port: 8815
       targetPort: flight-sql

@@ -16,8 +16,9 @@ keywords = ["opentelemetry", "otlp", "tracing", "iceberg", "parquet"]
 categories = ["database-implementations", "development-tools::debugging"]
 
 [features]
-# What `cargo install spurdb` builds: the server with DuckDB compiled in and the trace explorer.
-default = ["duckdb-bundled", "dashboard"]
+# What `cargo install spurdb` builds: the server with DuckDB compiled in, the trace
+# explorer and the OTLP/gRPC listener.
+default = ["duckdb-bundled", "dashboard", "grpc"]
 # In-process sampling profiler, opt-in. Off by default so the shipped binary
 # carries no profiler.
 profile = ["dep:pprof"]
@@ -27,6 +28,8 @@ profile = ["dep:pprof"]
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl"]
 # ADBC (Flight SQL) read interface. Engine-free: builds without DuckDB.
 read = ["dep:arrow-flight", "dep:tonic", "dep:sqlparser"]
+# OTLP/gRPC trace exports alongside the HTTP endpoint.
+grpc = ["dep:tonic", "dep:prost-types", "opentelemetry-proto/gen-tonic"]
 # DuckDB as the read engine, linked against DuckDB's own release build instead of
 # compiling it: the shared library by default, or the static one with
 # scripts/duckdb-prebuilt.sh (see build.rs). A shared-library binary needs libduckdb at runtime.
@@ -43,6 +46,7 @@ test-util = []
 [dependencies]
 thiserror = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
+ahash = { version = "0.8", features = ["runtime-rng"] }
 arrow = { version = "58", features = ["json"] }
 parquet = "58"
 # CLOCK_THREAD_CPUTIME_ID: per-stage CPU time, which wall-clock timers cannot
@@ -102,11 +106,12 @@ async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 tikv-jemallocator = { version = "0.7.0", optional = true }
 tikv-jemalloc-ctl = { version = "0.7.0", optional = true }
-duckdb = { version = "=1.20000.2", optional = true }
+duckdb = { version = "=1.20001.0", optional = true }
 # Registers a prebuilt static DuckDB's extensions before main; see src/query_service/duckdb_engine/prebuilt.rs.
 ctor = { version = "1.0.13", optional = true }
 arrow-flight = { version = "58.4", features = ["flight-sql"], optional = true }
-tonic = { version = "0.14", optional = true }
+tonic = { version = "0.14", optional = true, features = ["gzip"] }
+prost-types = { version = "0.14", optional = true, default-features = false }
 sqlparser = { version = "0.63", features = ["visitor"], optional = true }
 toml = { version = "0.8", optional = true }
 rust-embed = { version = "8.12", optional = true }

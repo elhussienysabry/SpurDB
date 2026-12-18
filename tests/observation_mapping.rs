@@ -5,7 +5,7 @@
 //! instrumentation (OpenInference, GenAI semconv, Vercel AI SDK, ...).
 
 use spurdb::writer::convert::convert;
-use spurdb::writer::otlp::{AnyValue, Span};
+use spurdb::writer::otlp::{AnyValue, Span, SpanEvent};
 use spurdb::writer::sink::Value;
 
 fn s(v: &str) -> AnyValue {
@@ -352,4 +352,82 @@ fn parsed_parameters_keep_source_key_order() {
         col(&sp, "model_parameters").as_deref(),
         Some(r#"{"b":1,"a":2}"#)
     );
+}
+
+fn event(name: &str, attrs: &[(&str, AnyValue)]) -> SpanEvent {
+    SpanEvent {
+        name: name.into(),
+        attributes: attrs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn genai_span_events_fill_input_and_output() {
+    let mut sp = span(&[]);
+    sp.events = vec![
+        event("gen_ai.system.message", &[("content", s("be brief"))]),
+        event("gen_ai.user.message", &[("content", s("why?"))]),
+        event("gen_ai.assistant.message", &[("content", s("because"))]),
+        event(
+            "gen_ai.choice",
+            &[("index", AnyValue::Int(0)), ("finish_reason", s("stop"))],
+        ),
+        event("retry", &[]),
+    ];
+
+    let (i, o) = io(&sp);
+    assert_eq!(
+        json(i),
+        serde_json::json!([
+            {"event.name": "gen_ai.system.message", "content": "be brief"},
+            {"event.name": "gen_ai.user.message", "content": "why?"}
+        ])
+    );
+    assert_eq!(
+        json(o),
+        serde_json::json!([
+            {"event.name": "gen_ai.assistant.message", "content": "because"},
+            {"event.name": "gen_ai.choice", "index": 0, "finish_reason": "stop"}
+        ])
+    );
+}
+
+#[test]
+fn span_events_fill_only_the_missing_side_and_lose_to_attributes() {
+    let mut sp = span(&[("input.value", s("attribute input"))]);
+    sp.events = vec![
+        event("gen_ai.user.message", &[("content", s("event input"))]),
+        event("gen_ai.choice", &[("message", s("event output"))]),
+    ];
+
+    let (i, o) = io(&sp);
+    assert_eq!(i.as_deref(), Some("attribute input"));
+    assert_eq!(
+        json(o),
+        serde_json::json!({"event.name": "gen_ai.choice", "message": "event output"})
+    );
+}
+
+#[test]
+fn an_event_attribute_cannot_overwrite_the_event_name() {
+    let mut sp = span(&[]);
+    sp.events = vec![event(
+        "gen_ai.user.message",
+        &[("event.name", s("spoofed")), ("content", s("why?"))],
+    )];
+
+    let input = json(io(&sp).0);
+    assert_eq!(input[0]["event.name"], "gen_ai.user.message");
+    assert_eq!(input[0]["content"], "why?");
+}
+
+#[test]
+fn non_message_span_events_do_not_fill_input_or_output() {
+    let mut sp = span(&[]);
+    sp.events = vec![event("retry", &[("attempt", AnyValue::Int(2))])];
+    assert_eq!(io(&sp), (None, None));
 }

@@ -3,9 +3,8 @@
 
 //! OTLP protobuf or JSON into [`Span`]. Both paths must decode the same export identically.
 
-use crate::writer::otlp::{hex, AnyValue, Span, SpanEvent};
+use crate::writer::otlp::{hex, AnyValue, Attrs, Span, SpanEvent};
 use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value as J};
-use std::collections::HashMap;
 
 mod json;
 
@@ -183,10 +182,10 @@ pub fn decode_json(body: &[u8]) -> Result<Vec<Span>, DecodeError> {
 
 fn span(
     s: &J,
-    resource_attributes: &std::sync::Arc<HashMap<String, AnyValue>>,
+    resource_attributes: &std::sync::Arc<Attrs>,
     scope_name: Option<String>,
     scope_version: Option<String>,
-    scope_attributes: &std::sync::Arc<HashMap<String, AnyValue>>,
+    scope_attributes: &std::sync::Arc<Attrs>,
 ) -> Result<Span, DecodeError> {
     let trace_id = normalize_id(required_str(s, "traceId")?);
     let span_id = normalize_id(required_str(s, "spanId")?);
@@ -261,11 +260,11 @@ fn u64_field(s: &J, key: &str) -> u64 {
 }
 
 /// Empty AnyValues have no column representation.
-fn attributes(v: &J) -> HashMap<String, AnyValue> {
+fn attributes(v: &J) -> Attrs {
     let Some(items) = v.as_array() else {
-        return HashMap::new();
+        return Attrs::default();
     };
-    let mut out = HashMap::with_capacity(items.len());
+    let mut out = Attrs::with_capacity_and_hasher(items.len(), Default::default());
     for item in items {
         let Some(key) = item.get("key").and_then(|v| v.as_str()) else {
             continue;
@@ -331,8 +330,11 @@ use opentelemetry_proto::tonic::common::v1::{
 use prost::Message;
 
 pub fn decode_protobuf(body: &[u8]) -> Result<Vec<Span>, DecodeError> {
-    let req = ExportTraceServiceRequest::decode(body)?;
+    convert_export(ExportTraceServiceRequest::decode(body)?)
+}
 
+/// The gRPC service hands over the decoded message, so it shares this and not a re-encode.
+pub fn convert_export(req: ExportTraceServiceRequest) -> Result<Vec<Span>, DecodeError> {
     let mut out = Vec::new();
     for rs in req.resource_spans {
         let resource_attributes = std::sync::Arc::new(
@@ -348,7 +350,7 @@ pub fn decode_protobuf(body: &[u8]) -> Result<Vec<Span>, DecodeError> {
                     (!s.version.is_empty()).then_some(s.version),
                     pb_attributes(s.attributes),
                 ),
-                None => (None, None, HashMap::new()),
+                None => (None, None, Attrs::default()),
             };
             let scope_attributes = std::sync::Arc::new(scope_attributes);
 
@@ -405,8 +407,8 @@ pub fn decode_protobuf(body: &[u8]) -> Result<Vec<Span>, DecodeError> {
     Ok(out)
 }
 
-fn pb_attributes(kvs: Vec<PbKeyValue>) -> HashMap<String, AnyValue> {
-    let mut out = HashMap::with_capacity(kvs.len());
+fn pb_attributes(kvs: Vec<PbKeyValue>) -> Attrs {
+    let mut out = Attrs::with_capacity_and_hasher(kvs.len(), Default::default());
     for kv in kvs {
         if kv.key.is_empty() {
             continue;

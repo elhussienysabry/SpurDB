@@ -14,7 +14,7 @@ base64-simd-0.8.0.txt    Nugine/simd LICENSE at tag v0.8.0
 vsimd-0.8.0.txt          Nugine/simd LICENSE at tag v0.8.0
 tonic-prost-0.14.6.txt   hyperium/tonic LICENSE at tag v0.14.5 (no v0.14.6 tag;
                          the file is unchanged across releases)
-duckdb-1.20000.2.txt     duckdb/duckdb-rs LICENSE at tag v1.20000.2
+duckdb-1.20001.0.txt     duckdb/duckdb-rs LICENSE at tag v1.20001.0
 zmij-1.0.23.embedded.txt     vitaut/zmij LICENSE at b32688a (the C++ code
                              zmij is a line-by-line port of)
 winnow-0.7.15.embedded.txt   winnow-rs/winnow COPYRIGHT at v0.7.15 (a fork of

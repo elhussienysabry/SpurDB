@@ -46,13 +46,14 @@ spurdb help
 
 | Mode | Listeners |
 |---|---|
-| `start-server`, or `start-server --services writer,query_service` | Write `:4318`, Flight SQL `:8815`, dashboard `:8080`, query operations `:9464`, dashboard operations `:9465` |
-| `start-server --services writer` | Write `:4318` |
+| `start-server`, or `start-server --services writer,query_service` | Write `:4318`, OTLP/gRPC `:4317`, Flight SQL `:8815`, dashboard `:8080`, query operations `:9464`, dashboard operations `:9465` |
+| `start-server --services writer` | Write `:4318`, OTLP/gRPC `:4317` |
 | `start-server --services query_service` | Flight SQL `:8815`, dashboard `:8080`, query operations `:9464`, dashboard operations `:9465` |
 
 | Variable | Default | Listener |
 |---|---|---|
 | `SPURDB_WRITER_HOST` | `0.0.0.0:4318` | OTLP/HTTP writes at `/v1/traces`, plus `/health` and `/metrics` |
+| `SPURDB_GRPC_ADDR` | `0.0.0.0:4317` | OTLP/gRPC `TraceService/Export`. `off` disables it. Shares the HTTP worker pool, rate limit and admission budget |
 | `SPURDB_QUERY_HOST` | `0.0.0.0:8815` | Flight SQL (gRPC) |
 | `SPURDB_DASHBOARD_HOST` | `0.0.0.0:8080` | Dashboard and its `/api/*` |
 | `SPURDB_QUERY_METRICS_HOST` | `0.0.0.0:9464` | Query service `/health` and `/metrics` |
@@ -64,7 +65,7 @@ When the writer and the query service run as separate processes, give both the s
 
 ## Access
 
-SpurDB has no authentication. Anyone who can reach the write endpoint can write traces, and anyone who can reach Flight SQL or the dashboard can read every trace. An `Authorization` header, or a Flight SQL username and password, is accepted and ignored. Restrict access at the network: bind the listeners to a private address (`SPURDB_WRITER_HOST`, `SPURDB_QUERY_HOST`, `SPURDB_DASHBOARD_HOST`), or put a firewall, security group or authenticating proxy in front.
+SpurDB has no authentication. Anyone who can reach the write endpoint can write traces, and anyone who can reach Flight SQL or the dashboard can read every trace. An `Authorization` header, or a Flight SQL username and password, is accepted and ignored. Restrict access at the network: bind the listeners to a private address (`SPURDB_WRITER_HOST`, `SPURDB_GRPC_ADDR`, `SPURDB_QUERY_HOST`, `SPURDB_DASHBOARD_HOST`), or put a firewall, security group or authenticating proxy in front.
 
 ## Storage path
 
@@ -98,6 +99,7 @@ Use the same values in the writer and the query service.
 | `SPURDB_TRACE_TABLE_NAME` | `traces_table` | Table directory and, for Iceberg, the table name. 1 to 128 letters, digits or `_`. The SQL name stays `traces` |
 | `SPURDB_TRACE_TABLE_COMPRESSION` | `zstd` | Data-file compression: `zstd`, `zstd:<level>` (1 to 22), `lz4` or `none`. Dictionary encoding is always enabled |
 | `SPURDB_TRACE_TABLE_SCHEMA_VERSION` | `V1` | Trace schema version. Only `V1` (43 columns) is supported |
+| `SPURDB_TRACE_ID_BLOOM_FILTER` | `off` | Write a Parquet bloom filter on `trace_id`, so a reader can skip row groups that cannot hold a requested trace. It adds bytes and encode time to every file, so it is opt-in. See [benchmarks](benchmarks.md#trace-id-bloom-filters) |
 
 ## Iceberg catalog and commits
 
@@ -123,11 +125,11 @@ A write request returns `200` after its data files and recovery markers are dura
 | `SPURDB_WRITER_NUM_IO_THREADS` | effective core count | Async I/O threads for request handling and uploads, shared by every service in the process |
 | `SPURDB_BATCH_MAX_BYTES` | `134217728` (128 MiB) | Buffered bytes per worker that trigger a flush |
 | `SPURDB_WRITER_BATCH_TIMEOUT_MS` | `250` | Flush a non-empty batch after this long, whatever its size. Encoding and upload take additional time |
-| `SPURDB_MAX_BODY_BYTES` | `16777216` (16 MiB) | Largest decompressed write request. `off` removes the limit |
-| `SPURDB_MAX_IN_FLIGHT_BYTES` | 10% of effective memory | Total body bytes of requests being handled at once. `off` removes the limit. One request larger than the budget can run when the writer is idle |
+| `SPURDB_MAX_BODY_BYTES` | `16777216` (16 MiB) | Largest decompressed write request over HTTP or gRPC. `off` removes the limit |
+| `SPURDB_MAX_IN_FLIGHT_BYTES` | 10% of effective memory | Total body bytes of HTTP and gRPC requests being handled at once. `off` removes the limit. One request larger than the budget can run when the writer is idle |
 | `SPURDB_MAX_BUFFERED_BYTES` | 10% of effective memory | Queued, buffered and flushing bytes at which the writer pushes back on new requests. `off` removes the limit. It is not a process memory cap |
 | `SPURDB_RATE_LIMIT_PER_CORE` | `500` | Write requests per second per effective core |
-| `SPURDB_RATE_LIMIT_PER_SECOND` | `SPURDB_RATE_LIMIT_PER_CORE` × effective cores | Write requests per second for the whole writer. Overrides the per-core value |
+| `SPURDB_RATE_LIMIT_PER_SECOND` | `SPURDB_RATE_LIMIT_PER_CORE` × effective cores | Write requests per second for the whole writer, shared by HTTP and gRPC. Overrides the per-core value |
 | `SPURDB_RATE_LIMIT_BURST` | 2 × the requests-per-second limit | Burst allowance |
 | `SPURDB_WRITER_MAX_IN_FLIGHT_FILE_UPLOADS` | 10 × effective core count | Concurrent file uploads to S3 or GCS. Iceberg marker and data-file uploads share the limit, and a multipart file holds one slot until all its parts complete |
 | `SPURDB_MULTIPART_THRESHOLD_BYTES` | `off` | Encoded file size at which Parquet-format uploads switch to multipart, in 8 MiB parts. Minimum `8388608`. Multipart uploads lose the create-only guarantee of a single PUT |
@@ -174,7 +176,7 @@ The examples in `deploy/k8s/` all use the same image.
 | Manifest | Mode | Apply |
 |---|---|---|
 | `spurdb.yaml` | All services in one pod (Deployment and Service `spurdb`) | Alone |
-| `spurdb-writer.yaml` | `--services writer` (Deployment and Service `spurdb-writer`, port 4318) | Alone, or with `spurdb-query-service.yaml` |
+| `spurdb-writer.yaml` | `--services writer` (Deployment and Service `spurdb-writer`, ports 4318 and 4317) | Alone, or with `spurdb-query-service.yaml` |
 | `spurdb-query-service.yaml` | `--services query_service` (Deployment and Service `spurdb-query-service`) | With `spurdb-writer.yaml` |
 
 `spurdb.yaml` and `spurdb-writer.yaml` default to a pod-local `/data` emptyDir. For a split deployment, point the writer and the query service at the same shared storage and catalog. With object storage, set `SPURDB_ICEBERG_CATALOG` to `glue` or `rest` in every manifest of a split deployment: the default SQLite file, `/data/spurdb-catalog.db` in the image, is local to one pod. One pod can keep the default if `/data` is a persistent volume. With Iceberg, start the writer first so the table exists.

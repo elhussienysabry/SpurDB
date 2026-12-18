@@ -58,7 +58,7 @@ async fn table_named(tag: &str, rows: &[(&str, &str)]) -> (TestIcebergWriter, Ar
                 name: (*name).into(),
                 start_time_unix_nano: 1_770_757_802_596_000_000,
                 end_time_unix_nano: 1_770_757_803_796_000_000,
-                resource_attributes: Arc::new(HashMap::new()),
+                resource_attributes: Arc::new(Default::default()),
                 ..Default::default()
             };
             let c = convert(&s, 1_000 + i as i64);
@@ -160,7 +160,7 @@ async fn engine_sees_a_commit_made_after_it_started() {
         &Span {
             trace_id: "t1".into(),
             span_id: "s2".into(),
-            resource_attributes: Arc::new(HashMap::new()),
+            resource_attributes: Arc::new(Default::default()),
             ..Default::default()
         },
         2_000,
@@ -369,7 +369,7 @@ fn span(span_id: &str) -> Span {
         name: "llm-call".into(),
         start_time_unix_nano: 1_770_757_802_596_000_000,
         end_time_unix_nano: 1_770_757_803_796_000_000,
-        resource_attributes: Arc::new(HashMap::new()),
+        resource_attributes: Arc::new(Default::default()),
         ..Default::default()
     }
 }
@@ -521,6 +521,46 @@ async fn parquet_empty_prefix_is_zero_rows() {
     let dir = tempdir("pq-empty-versions");
     let engine = parquet_engine(&dir).await;
     assert_eq!(rows(&engine, "SELECT * FROM traces").await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trace_id_bloom_filter_skips_non_matching_row_groups() {
+    use arrow::array::{ArrayRef, StringArray};
+    use arrow::record_batch::RecordBatch;
+    use parquet::basic::Compression;
+    use std::sync::Arc;
+
+    let dir = tempdir("pq-bloom");
+    std::fs::create_dir_all(dir.join("traces")).expect("table dir");
+    let trace_id: ArrayRef = Arc::new(StringArray::from(vec!["t1", "t2", "t3", "t4"]));
+    let span_id: ArrayRef = Arc::new(StringArray::from(vec!["s1", "s2", "s3", "s4"]));
+    let batch = RecordBatch::try_from_iter([("trace_id", trace_id), ("span_id", span_id)]).unwrap();
+    let properties = spurdb::writer::parquet::trace_writer_properties(
+        Compression::UNCOMPRESSED,
+        spurdb::common::schema::SchemaVersion::V1,
+        true,
+    )
+    .into_builder()
+    .set_max_row_group_row_count(Some(2))
+    .build();
+    let bytes = spurdb::writer::parquet::encode_with(&[batch], properties).unwrap();
+    let file = dir.join("traces").join("bloom.parquet");
+    std::fs::write(&file, bytes).expect("write parquet");
+
+    let conn = duckdb::Connection::open_in_memory().unwrap();
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT row_group_id, bloom_filter_excludes \
+             FROM parquet_bloom_probe('{}', 'trace_id', 't2')",
+            file.display()
+        ))
+        .unwrap();
+    let probes: Vec<(i32, bool)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(probes, [(0, false), (1, true)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1006,6 +1046,91 @@ async fn time_functions_and_intervals_run() {
             .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
         assert_eq!(count(&got), want, "{sql}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn now_interval_prunes_files_that_cannot_match() {
+    let root = tempdir("engine-now-prune");
+    let warehouse = format!("file://{}", root.display());
+    let catalog = memory_catalog(&warehouse).await.expect("catalog");
+    ensure_namespace(catalog.as_ref(), NS).await.expect("ns");
+    let mut sink = TestIcebergWriter::new(
+        Arc::clone(&catalog),
+        NS,
+        TABLE,
+        spurdb::common::schema::SchemaVersion::V1,
+        std::time::Duration::ZERO,
+    )
+    .await
+    .expect("sink");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let day = 86_400_000_000_000u64;
+    for (i, start) in [now - 2 * day, now - 3_600_000_000_000]
+        .into_iter()
+        .enumerate()
+    {
+        let s = Span {
+            trace_id: "t1".into(),
+            span_id: format!("s{i}"),
+            name: "llm-call".into(),
+            start_time_unix_nano: start,
+            end_time_unix_nano: start + 1_000_000,
+            resource_attributes: Arc::new(Default::default()),
+            ..Default::default()
+        };
+        sink.append(&[convert(&s, 1_000 + i as i64).record])
+            .expect("append");
+        flush_and_publish(&mut sink).await.expect("flush");
+    }
+    let engine = DuckDbEngine::iceberg(Arc::clone(&catalog), ident())
+        .await
+        .expect("engine");
+
+    let mut by_dir: HashMap<std::path::PathBuf, Vec<std::path::PathBuf>> = HashMap::new();
+    for file in parquet_files(&root) {
+        by_dir
+            .entry(file.parent().unwrap().to_path_buf())
+            .or_default()
+            .push(file);
+    }
+    assert_eq!(by_dir.len(), 2, "one file per day partition");
+    let mut dirs: Vec<_> = by_dir.keys().cloned().collect();
+    dirs.sort();
+    let old = by_dir.remove(&dirs[0]).expect("the older partition");
+    let hidden: Vec<_> = old
+        .iter()
+        .map(|path| {
+            let hidden = path.with_extension("hidden");
+            std::fs::rename(path, &hidden).expect("hide the excluded file");
+            hidden
+        })
+        .collect();
+
+    for sql in [
+        "SELECT * FROM traces WHERE start_time > now() - INTERVAL '1 day'".to_string(),
+        "SELECT * FROM traces WHERE start_time > current_timestamp - INTERVAL '1 day'".to_string(),
+    ] {
+        let got = scoped(&engine, &sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        assert_eq!(count(&got), 1, "{sql}");
+    }
+    let cutoff = chrono::DateTime::from_timestamp_micros((now as i64 - day as i64) / 1_000)
+        .unwrap()
+        .format("%Y-%m-%d %H:%M:%S%.6f");
+    let literal = format!("SELECT * FROM traces WHERE start_time > TIMESTAMP '{cutoff}'");
+    let got = scoped(&engine, &literal)
+        .await
+        .unwrap_or_else(|e| panic!("{literal}: {e:?}"));
+    assert_eq!(count(&got), 1, "{literal}");
+
+    for (original, hidden) in old.iter().zip(&hidden) {
+        std::fs::rename(hidden, original).expect("restore");
+    }
+    std::fs::remove_dir_all(root).expect("clean up");
 }
 
 /// Only fails on a non-UTC host: `TZ=America/Los_Angeles cargo test ...`.
@@ -1951,7 +2076,7 @@ const DERIVED_CASES: &[(DerivedCase, Derived)] = &[
 fn detail_span(id: &str, usage: Option<&str>, cost: Option<&str>) -> Span {
     use spurdb::writer::otlp::AnyValue;
     let mut sp = span(id);
-    let mut attrs = HashMap::new();
+    let mut attrs = HashMap::default();
     if let Some(u) = usage {
         attrs.insert(
             "trace.observation.usage_details".into(),
@@ -2274,6 +2399,79 @@ async fn parquet_rejects_unsupported_schema_metadata_and_accepts_legacy_v1() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_existing_naive_timestamp_table_is_still_readable() {
+    use iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
+    use iceberg::TableCreation;
+
+    let dir = tempdir("iceberg-old-timestamps");
+    let catalog = memory_catalog(&format!("file://{}", dir.display()))
+        .await
+        .unwrap();
+    ensure_namespace(catalog.as_ref(), NS).await.unwrap();
+    let current = spurdb::writer::iceberg::table::iceberg_schema_pub().unwrap();
+    let mut fields = current.as_struct().fields().to_vec();
+    for (i, (name, _)) in spurdb::common::schema::v1().iter().enumerate() {
+        if spurdb::common::schema::is_time_column(name) {
+            fields[i] = Arc::new(NestedField::optional(
+                i as i32 + 1,
+                *name,
+                Type::Primitive(PrimitiveType::Timestamp),
+            ));
+        }
+    }
+    let old = Schema::builder()
+        .with_schema_id(0)
+        .with_fields(fields)
+        .build()
+        .unwrap();
+    catalog
+        .create_table(
+            &NamespaceIdent::new(NS.into()),
+            TableCreation::builder()
+                .name(TABLE.into())
+                .partition_spec(spurdb::writer::iceberg::table::partition_spec(&old).unwrap())
+                .schema(old)
+                .properties(HashMap::from([
+                    ("spurdb.table-version".to_string(), "2".to_string()),
+                    (
+                        spurdb::common::schema::VERSION_METADATA_KEY.to_string(),
+                        "V1".to_string(),
+                    ),
+                ]))
+                .build(),
+        )
+        .await
+        .unwrap();
+    let engine = DuckDbEngine::iceberg(Arc::clone(&catalog), ident())
+        .await
+        .expect("reading an older table stays supported");
+    assert_eq!(rows(&engine, "SELECT * FROM traces").await, 0);
+    assert_eq!(
+        rows(
+            &engine,
+            "SELECT * FROM traces WHERE start_time > now() - INTERVAL '1 day'"
+        )
+        .await,
+        0
+    );
+    let err = TestIcebergWriter::new(
+        catalog,
+        NS,
+        TABLE,
+        spurdb::common::schema::SchemaVersion::V1,
+        std::time::Duration::ZERO,
+    )
+    .await
+    .err()
+    .expect("an older table must be refused for writing");
+    assert!(
+        err.to_string().contains("spurdb.table-version=2")
+            && err.to_string().contains("this build needs 3"),
+        "{err}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn iceberg_writer_and_query_agree_on_schema_versions() {
     for version in [None, Some("V1"), Some("V2")] {
         let dir = tempdir(&format!("iceberg-schema-{}", version.unwrap_or("legacy")));
@@ -2282,7 +2480,7 @@ async fn iceberg_writer_and_query_agree_on_schema_versions() {
             .unwrap();
         ensure_namespace(catalog.as_ref(), NS).await.unwrap();
         let schema = spurdb::writer::iceberg::table::iceberg_schema_pub().unwrap();
-        let mut properties = HashMap::from([("spurdb.table-version".to_string(), "2".to_string())]);
+        let mut properties = HashMap::from([("spurdb.table-version".to_string(), "3".to_string())]);
         if let Some(version) = version {
             properties.insert(
                 spurdb::common::schema::VERSION_METADATA_KEY.into(),

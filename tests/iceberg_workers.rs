@@ -8,7 +8,7 @@ use spurdb::common::error::SinkError;
 use spurdb::common::schema::SchemaVersion;
 use spurdb::writer::iceberg::IcebergWriter;
 use spurdb::writer::local_storage::LocalStorage;
-use spurdb::writer::otlp::{AnyValue, Span};
+use spurdb::writer::otlp::{AnyValue, Attrs, Span};
 use spurdb::writer::storage_writer::StorageWriter;
 use spurdb::writer::table_writer::{EncodeInput, EncodedFile, TableWriter};
 use spurdb::writer::workers::SpanWrite;
@@ -59,7 +59,10 @@ fn span(id: &str) -> Span {
         name: "call".into(),
         start_time_unix_nano: 1_770_757_802_596_000_000,
         end_time_unix_nano: 1_770_757_803_796_000_000,
-        attributes: HashMap::from([("trace.observation.input".into(), AnyValue::Str(id.into()))]),
+        attributes: Attrs::from_iter([(
+            "trace.observation.input".into(),
+            AnyValue::Str(id.into()),
+        )]),
         ..Default::default()
     }
 }

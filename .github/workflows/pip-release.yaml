@@ -98,11 +98,28 @@ jobs:
       - name: installed wheel serves writes
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install dist/*.whl
+          "$RUNNER_TEMP/venv/bin/pip" install dist/*.whl grpcio opentelemetry-proto
           cd "$RUNNER_TEMP"
           venv/bin/spurdb start-server --storage-path ./spurdb-data > spurdb.log 2>&1 &
           for _ in $(seq 1 60); do grep -q 'dashboard listening' spurdb.log && break; sleep 1; done
           venv/bin/spurdb load-sample-traces || { cat spurdb.log; exit 1; }
+          venv/bin/python - <<'PY'
+          import grpc
+          from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+          from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import TraceServiceStub
+          from opentelemetry.proto.trace.v1.trace_pb2 import ResourceSpans, ScopeSpans, Span
+
+          request = ExportTraceServiceRequest(resource_spans=[ResourceSpans(scope_spans=[ScopeSpans(spans=[Span(
+              trace_id=bytes(range(16)),
+              span_id=bytes(range(8)),
+              name="wheel-grpc-export",
+              start_time_unix_nano=1_770_757_802_596_000_000,
+              end_time_unix_nano=1_770_757_803_796_000_000,
+          )])])])
+          with grpc.insecure_channel("127.0.0.1:4317") as channel:
+              response = TraceServiceStub(channel).Export(request, timeout=10)
+              assert not response.HasField("partial_success"), response
+          PY
           kill %1
 
       # The runner's glibc is newer than the wheel's tag promises; this image has glibc 2.28.

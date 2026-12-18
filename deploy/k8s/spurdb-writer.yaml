@@ -45,6 +45,8 @@ spec:
           ports:
             - name: otlp-http
               containerPort: 4318
+            - name: otlp-grpc
+              containerPort: 4317
           env:
             - name: SPURDB_LOG_FORMAT
               value: json
@@ -99,3 +101,6 @@ spec:
     - name: otlp-http
       port: 4318
       targetPort: otlp-http
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc

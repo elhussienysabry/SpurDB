@@ -6,7 +6,9 @@
 use crate::common::error::SinkError;
 use crate::common::schema::{check_schema_version, Kind};
 use arrow::record_batch::RecordBatch;
-use iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
+use iceberg::spec::{
+    NestedField, PartitionSpec, PrimitiveType, Schema, Transform, Type, UnboundPartitionSpec,
+};
 use iceberg::table::Table;
 use iceberg::{Catalog, NamespaceIdent, TableCreation, TableIdent};
 use std::sync::Arc;
@@ -62,7 +64,7 @@ pub(crate) async fn open_table(
     Ok((ident, table))
 }
 
-/// From `schema.rs`: a generic Iceberg conversion would add a timezone.
+/// Matches the table schema: time columns are UTC `timestamptz` values.
 pub(crate) fn table_arrow_schema(
     schema_version: crate::common::schema::SchemaVersion,
 ) -> Result<arrow::datatypes::SchemaRef, SinkError> {
@@ -73,7 +75,10 @@ pub(crate) fn table_arrow_schema(
         .iter()
         .map(|(name, kind)| {
             let dt = if crate::writer::arrow_batch::is_time_column(name) {
-                DataType::Timestamp(TimeUnit::Microsecond, None)
+                DataType::Timestamp(
+                    TimeUnit::Microsecond,
+                    Some(iceberg::arrow::UTC_TIME_ZONE.into()),
+                )
             } else {
                 match kind {
                     Kind::Bool => DataType::Boolean,
@@ -153,10 +158,10 @@ fn iceberg_schema_for(
 
 const ELEMENT_ID_BASE: i32 = 1000;
 
-/// Must match the types `arrow_batch` builds.
+/// Must match the types `arrow_batch` builds, with time columns as UTC instants.
 fn iceberg_type(name: &str, kind: Kind, id: i32) -> Type {
     if crate::writer::arrow_batch::is_time_column(name) {
-        return Type::Primitive(PrimitiveType::Timestamp);
+        return Type::Primitive(PrimitiveType::Timestamptz);
     }
     match kind {
         Kind::Bool => Type::Primitive(PrimitiveType::Boolean),
@@ -178,21 +183,12 @@ fn iceberg_type(name: &str, kind: Kind, id: i32) -> Type {
     }
 }
 
-pub fn partition_spec(schema: &Schema) -> Result<iceberg::spec::UnboundPartitionSpec, SinkError> {
-    let start_time_id = schema
-        .field_by_name("start_time")
-        .ok_or_else(|| SinkError::Storage("schema has no start_time".into()))?
-        .id;
-    // REST create-table omits an unset spec-id; the Java REST catalog 500s on it.
-    Ok(iceberg::spec::UnboundPartitionSpec::builder()
-        .with_spec_id(0)
-        .add_partition_field(
-            start_time_id,
-            "start_time_day",
-            iceberg::spec::Transform::Day,
-        )
-        .map_err(|e| SinkError::Storage(format!("partition spec: {e}")))?
-        .build())
+pub fn partition_spec(schema: &Schema) -> Result<UnboundPartitionSpec, SinkError> {
+    PartitionSpec::builder(schema.clone())
+        .add_partition_field("start_time", "start_time_day", Transform::Day)
+        .and_then(|builder| builder.build())
+        .map(PartitionSpec::into_unbound)
+        .map_err(|e| SinkError::Storage(format!("partition spec: {e}")))
 }
 
 pub(crate) fn day_partition(day: chrono::NaiveDate) -> iceberg::spec::Struct {
@@ -203,7 +199,8 @@ pub(crate) fn day_partition(day: chrono::NaiveDate) -> iceberg::spec::Struct {
 
 pub const TABLE_VERSION_PROP: &str = "spurdb.table-version";
 /// Physical table compatibility marker, independent of the trace schema version.
-pub const TABLE_VERSION: &str = "2";
+/// V3 stores time columns as `timestamptz` rather than naive `timestamp`.
+pub const TABLE_VERSION: &str = "3";
 
 /// Refuses a table this build did not create.
 pub(crate) fn check_table_version(table: &Table) -> Result<(), SinkError> {
@@ -298,9 +295,8 @@ pub(crate) fn validate_writer_table(
     table: &Table,
     version: crate::common::schema::SchemaVersion,
 ) -> Result<(), SinkError> {
-    check_schema_matches(table.metadata().current_schema(), version)?;
-    check_schema_version(table, version)?;
     check_table_version(table)?;
+    check_schema_matches(table.metadata().current_schema(), version)?;
     let schema = table.metadata().current_schema();
     let start_time_id = schema
         .field_by_name("start_time")
@@ -310,7 +306,7 @@ pub(crate) fn validate_writer_table(
     if fields.len() != 1
         || fields[0].source_id != start_time_id
         || fields[0].name != "start_time_day"
-        || fields[0].transform != iceberg::spec::Transform::Day
+        || fields[0].transform != Transform::Day
     {
         return Err(SinkError::Storage(format!(
             "{} iceberg partition must be day(start_time) named start_time_day",
@@ -408,15 +404,15 @@ mod tests {
     }
 
     #[test]
-    fn time_columns_are_timestamps_not_longs() {
+    fn time_columns_are_timestamptz_not_longs() {
         let schema = iceberg_schema().expect("schema builds");
         for f in schema.as_struct().fields() {
             let is_time = crate::writer::arrow_batch::is_time_column(&f.name);
             let typed_as_timestamp =
-                matches!(&*f.field_type, Type::Primitive(PrimitiveType::Timestamp));
+                matches!(&*f.field_type, Type::Primitive(PrimitiveType::Timestamptz));
             assert_eq!(
                 is_time, typed_as_timestamp,
-                "{}: arrow says time={is_time}, iceberg says timestamp={typed_as_timestamp}",
+                "{}: arrow says time={is_time}, iceberg says timestamptz={typed_as_timestamp}",
                 f.name
             );
         }
@@ -446,9 +442,16 @@ mod tests {
     #[test]
     fn existing_table_types_order_and_nullability_must_match_v1() {
         let schema = iceberg_schema().unwrap();
-        for case in ["type", "order", "required", "map"] {
+        for case in ["type", "order", "required", "map", "timestamp"] {
             let mut fields = schema.as_struct().fields().to_vec();
             match case {
+                "timestamp" => {
+                    fields[3] = Arc::new(NestedField::optional(
+                        4,
+                        "start_time",
+                        Type::Primitive(PrimitiveType::Timestamp),
+                    ))
+                }
                 "type" => {
                     fields[0] = Arc::new(NestedField::optional(
                         1,

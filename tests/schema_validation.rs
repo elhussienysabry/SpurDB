@@ -235,7 +235,7 @@ async fn existing_iceberg_partition_must_match_v1() {
             .name(case.into())
             .schema(schema.clone())
             .properties(std::collections::HashMap::from([
-                ("spurdb.table-version".into(), "2".into()),
+                ("spurdb.table-version".into(), "3".into()),
                 (
                     spurdb::common::schema::VERSION_METADATA_KEY.into(),
                     "V1".into(),

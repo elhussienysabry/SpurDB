@@ -5,6 +5,7 @@
 //! There is no authentication; an `Authorization` header is ignored.
 
 use crate::writer::decoder::{decode, DecodeError, Encoding};
+use crate::writer::otlp::Span;
 use crate::writer::rate_limiter::{Decision, RateLimiter};
 use crate::writer::workers::Workers;
 use axum::body::{Body, Bytes};
@@ -215,7 +216,7 @@ async fn unsupported_signal() -> Response {
 }
 
 #[derive(Debug)]
-enum WriteError {
+pub(crate) enum WriteError {
     /// Carries `Retry-After` so an exporter backs off instead of hot-retrying.
     RateLimited {
         retry_after_secs: u64,
@@ -235,7 +236,7 @@ enum WriteError {
 }
 
 impl WriteError {
-    fn outcome(&self) -> Outcome {
+    pub(crate) fn outcome(&self) -> Outcome {
         match self {
             WriteError::RateLimited { .. } => Outcome::RateLimited,
             WriteError::UnsupportedMediaType(_) => Outcome::UnsupportedMediaType,
@@ -395,16 +396,7 @@ async fn handle_write_request(
     body: Body,
 ) -> Result<Encoding, WriteError> {
     let span = tracing::Span::current();
-    if let Decision::Deny {
-        retry_after_secs, ..
-    } = state.rate_limiter.check()
-    {
-        tracing::warn!(retry_after_secs, "rate limited");
-        return Err(WriteError::RateLimited {
-            retry_after_secs,
-            limit: state.rate_limiter.config().burst as u32,
-        });
-    }
+    check_rate_limit(&state)?;
 
     // Headers only, so before the body is buffered.
     let content_type = headers
@@ -432,20 +424,7 @@ async fn handle_write_request(
     let body = body?;
     span.record("bytes", body.len());
 
-    let _admitted = match &state.admission {
-        Some(a) => match a.admit(body.len()) {
-            Ok(guard) => Some(guard),
-            Err(in_flight) => {
-                tracing::warn!(
-                    size = body.len(),
-                    in_flight,
-                    "rejected: too many bytes in flight"
-                );
-                return Err(WriteError::Overloaded { in_flight });
-            }
-        },
-        None => None,
-    };
+    let _admitted = admit(&state, body.len())?;
 
     if ABLATE.skips(crate::writer::diagnostics::ablate::Ablate::Decode) {
         telemetry::record_accepted(0, body.len());
@@ -469,19 +448,62 @@ async fn handle_write_request(
     timer.finish();
     span.record("spans", spans.len());
 
+    submit_spans(&state, spans, body.len()).await?;
+    Ok(encoding)
+}
+
+/// Shared by HTTP and gRPC, so both transports shed on the same budget.
+pub(crate) fn check_rate_limit(state: &AppState) -> Result<(), WriteError> {
+    if let Decision::Deny {
+        retry_after_secs, ..
+    } = state.rate_limiter.check()
+    {
+        tracing::warn!(retry_after_secs, "rate limited");
+        return Err(WriteError::RateLimited {
+            retry_after_secs,
+            limit: state.rate_limiter.config().burst as u32,
+        });
+    }
+    Ok(())
+}
+
+/// Admission is process-wide, so gRPC cannot bypass the HTTP budget.
+pub(crate) fn admit(state: &AppState, bytes: usize) -> Result<Option<AdmissionGuard>, WriteError> {
+    match &state.admission {
+        Some(a) => match a.admit(bytes) {
+            Ok(guard) => Ok(Some(guard)),
+            Err(in_flight) => {
+                tracing::warn!(
+                    size = bytes,
+                    in_flight,
+                    "rejected: too many bytes in flight"
+                );
+                Err(WriteError::Overloaded { in_flight })
+            }
+        },
+        None => Ok(None),
+    }
+}
+
+/// Stamps `written_at`, hands the spans to a worker and returns once that flush is durable.
+pub(crate) async fn submit_spans(
+    state: &AppState,
+    spans: Vec<Span>,
+    body_bytes: usize,
+) -> Result<(), WriteError> {
     if spans.is_empty() {
-        return Ok(encoding);
+        return Ok(());
     }
 
     // The version field for precombine; never from the client.
     let written_at_micros = now_micros();
     let timer = StageTimer::start("convert");
     if ABLATE.skips(crate::writer::diagnostics::ablate::Ablate::Convert) {
-        telemetry::record_accepted(spans.len(), body.len());
-        return Ok(encoding);
+        telemetry::record_accepted(spans.len(), body_bytes);
+        return Ok(());
     }
 
-    let bytes_per_span = (body.len() / spans.len().max(1)) as i64;
+    let bytes_per_span = (body_bytes / spans.len().max(1)) as i64;
     timer.finish();
 
     let submit_started = Instant::now();
@@ -493,7 +515,7 @@ async fn handle_write_request(
             crate::writer::workers::SpanWrite {
                 written_at_micros,
                 event_bytes: bytes_per_span,
-                body_bytes: body.len(),
+                body_bytes,
             },
         )
         .await;
@@ -511,9 +533,9 @@ async fn handle_write_request(
         }
     })?;
 
-    telemetry::record_accepted(span_count, body.len());
+    telemetry::record_accepted(span_count, body_bytes);
     tracing::debug!(spans = span_count, "accepted");
-    Ok(encoding)
+    Ok(())
 }
 
 async fn render_metrics(State(state): State<AppState>) -> Response {

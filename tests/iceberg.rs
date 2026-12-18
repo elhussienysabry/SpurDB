@@ -307,13 +307,13 @@ async fn values_survive_the_round_trip() {
     assert_eq!(col.value(0), "s1");
 
     let idx = schema.index_of("start_time").expect("start_time column");
-    assert!(
-        matches!(
-            schema.field(idx).data_type(),
-            arrow::datatypes::DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, _)
+    assert_eq!(
+        schema.field(idx).data_type(),
+        &arrow::datatypes::DataType::Timestamp(
+            arrow::datatypes::TimeUnit::Microsecond,
+            Some(iceberg::arrow::UTC_TIME_ZONE.into()),
         ),
-        "start_time should read back as a timestamp, got {:?}",
-        schema.field(idx).data_type()
+        "start_time should read back as a UTC timestamp"
     );
 }
 
@@ -342,6 +342,10 @@ async fn a_drifted_table_is_refused() {
             TableCreation::builder()
                 .name(TABLE.to_string())
                 .schema(wrong)
+                .properties(HashMap::from([(
+                    "spurdb.table-version".to_string(),
+                    "3".to_string(),
+                )]))
                 .build(),
         )
         .await
@@ -1375,21 +1379,42 @@ async fn a_table_without_the_version_is_refused() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_previous_table_version_is_refused() {
+    use iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
     use iceberg::{NamespaceIdent, TableCreation};
     let dir = tempdir("previous-table-version");
     let catalog = memory_catalog(&format!("file://{}", dir.display()))
         .await
         .expect("catalog");
     ensure_namespace(catalog.as_ref(), NS).await.expect("ns");
+    // The previous physical schema stored time columns as naive UTC timestamps.
+    let mut fields = spurdb::writer::iceberg::table::iceberg_schema_pub()
+        .expect("schema")
+        .as_struct()
+        .fields()
+        .to_vec();
+    for (i, (name, _)) in spurdb::common::schema::v1().iter().enumerate() {
+        if spurdb::common::schema::is_time_column(name) {
+            fields[i] = Arc::new(NestedField::optional(
+                i as i32 + 1,
+                *name,
+                Type::Primitive(PrimitiveType::Timestamp),
+            ));
+        }
+    }
+    let old_schema = Schema::builder()
+        .with_schema_id(0)
+        .with_fields(fields)
+        .build()
+        .expect("old schema builds");
     catalog
         .create_table(
             &NamespaceIdent::new(NS.to_string()),
             TableCreation::builder()
                 .name(TABLE.to_string())
-                .schema(spurdb::writer::iceberg::table::iceberg_schema_pub().expect("schema"))
+                .schema(old_schema)
                 .properties(HashMap::from([(
                     "spurdb.table-version".to_string(),
-                    "1".to_string(),
+                    "2".to_string(),
                 )]))
                 .build(),
         )
@@ -1408,7 +1433,9 @@ async fn a_previous_table_version_is_refused() {
         Ok(_) => panic!("a previous-version table must be refused"),
     };
     assert!(
-        err.contains("spurdb.table-version=1") && err.contains("this build needs 2"),
+        err.contains("spurdb.table-version=2")
+            && err.contains("this build needs 3")
+            && err.contains("new table name"),
         "{err}"
     );
 }
@@ -1435,7 +1462,7 @@ async fn a_new_table_carries_the_version() {
             .properties()
             .get("spurdb.table-version")
             .map(String::as_str),
-        Some("2")
+        Some("3")
     );
     TestIcebergWriter::new(
         catalog,
@@ -1492,10 +1519,14 @@ async fn recovery_adopts_an_orphan_into_its_day_partition() {
     )
     .await
     .expect("sink");
-    sink.append(&records_at(&["a"], BEFORE_MIDNIGHT))
-        .expect("append");
+    let recs = records_at(&["a"], BEFORE_MIDNIGHT);
+    sink.append(&recs).expect("append");
     flush_and_publish(&mut sink).await.expect("flush");
-    let batches = read_all(&sink).await;
+    let batches: Vec<_> = spurdb::writer::arrow_batch::build(&recs)
+        .expect("batches")
+        .into_iter()
+        .map(|tb| tb.batch)
+        .collect();
 
     let table = sink.reload().await.expect("reload");
     let orphans = support::write_uncommitted_files(

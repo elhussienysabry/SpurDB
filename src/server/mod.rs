@@ -35,7 +35,8 @@ Commands:
       Runs the server. PATH is where tables are stored: a local directory or file://, s3:// or gs:// URL.
       Traces go to PATH/default_db/traces/traces_table (SPURDB_DATABASE_NAME, SPURDB_TRACE_TABLE_NAME).
       --services defaults to writer,query_service; query_service always includes the dashboard.
-      Addresses: SPURDB_WRITER_HOST, SPURDB_QUERY_HOST, SPURDB_DASHBOARD_HOST.
+      Addresses: SPURDB_WRITER_HOST, SPURDB_GRPC_ADDR (or off), SPURDB_QUERY_HOST,
+      SPURDB_DASHBOARD_HOST.
   load-sample-traces [--num-traces 100] [--url http://127.0.0.1:4318] [--seed 1]
       Sends synthetic agent traces (100 by default, about 1,000 spans; at most 10000) as standard OTLP
       to a running server.

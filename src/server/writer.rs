@@ -6,11 +6,33 @@ use crate::writer::endpoint::{router, AppState};
 use crate::writer::rate_limiter::{RateLimitConfig, RateLimiter};
 use std::sync::Arc;
 
+#[cfg(feature = "grpc")]
+type GrpcListener = tonic::transport::server::TcpIncoming;
+/// A build without the feature never binds one, so the field stays `None`.
+#[cfg(not(feature = "grpc"))]
+type GrpcListener = ();
+
 pub struct Writer {
     app: axum::Router,
     listener: tokio::net::TcpListener,
+    grpc: Option<GrpcListener>,
+    state: AppState,
     writer: crate::writer::workers::Workers,
     config: Config,
+}
+
+/// Resolves the configured address once, so the listener is bound before serving starts.
+#[cfg(feature = "grpc")]
+async fn bind_grpc(addr: &str) -> super::Result<tonic::transport::server::TcpIncoming> {
+    let resolved = tokio::net::lookup_host(addr)
+        .await
+        .map_err(|e| format!("SPURDB_GRPC_ADDR {addr}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("SPURDB_GRPC_ADDR {addr}: no address to bind"))?;
+    let incoming = tonic::transport::server::TcpIncoming::bind(resolved)
+        .map_err(|e| format!("SPURDB_GRPC_ADDR {addr}: {e}"))?;
+    tracing::info!(addr = %resolved, "spurdb gRPC listening");
+    Ok(incoming)
 }
 
 pub async fn prepare(
@@ -96,24 +118,116 @@ pub async fn prepare(
     };
 
     let listener = tokio::net::TcpListener::bind(&config.server.addr).await?;
+    // Bound before serving starts; a failure here drops the HTTP listener too.
+    let grpc = {
+        #[cfg(feature = "grpc")]
+        {
+            match config.server.grpc_addr.as_deref() {
+                Some(addr) => Some(bind_grpc(addr).await?),
+                None => None,
+            }
+        }
+        #[cfg(not(feature = "grpc"))]
+        {
+            // Only an explicit setting is worth warning about; the default is still on.
+            if std::env::var_os("SPURDB_GRPC_ADDR").is_some() {
+                tracing::warn!(
+                    "SPURDB_GRPC_ADDR is set but this build has no `grpc` feature; serving HTTP only"
+                );
+            }
+            None
+        }
+    };
     tracing::info!(addr = %config.server.addr, "spurdb listening");
 
     Ok(Writer {
-        app: router(state),
+        app: router(state.clone()),
         listener,
+        grpc,
+        state,
         writer,
         config,
     })
 }
 
+fn boxed(
+    error: impl std::error::Error + Send + Sync + 'static,
+) -> Box<dyn std::error::Error + Send + Sync> {
+    Box::new(error)
+}
+
+#[cfg(feature = "grpc")]
+fn merged(
+    http: std::io::Result<()>,
+    grpc: Result<(), tonic::transport::Error>,
+) -> super::Result<()> {
+    http.map_err(boxed)?;
+    grpc.map_err(boxed)?;
+    Ok(())
+}
+
 impl Writer {
     pub async fn serve(self, stopped: tokio::sync::watch::Receiver<bool>) -> super::Result<()> {
-        let served = axum::serve(self.listener, self.app)
-            .with_graceful_shutdown(super::wait_for_shutdown(stopped))
-            .await;
+        let Writer {
+            app,
+            listener,
+            grpc,
+            state,
+            writer,
+            config,
+        } = self;
+        // One stop flag for both listeners: the external signal, or whichever ends first.
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let forwarding = {
+            let tx = stop_tx.clone();
+            let mut external = stopped;
+            tokio::spawn(async move {
+                let _ = external.wait_for(|s| *s).await;
+                let _ = tx.send(true);
+            })
+        };
+        let http = std::future::IntoFuture::into_future(
+            axum::serve(listener, app)
+                .with_graceful_shutdown(super::wait_for_shutdown(stop_rx.clone())),
+        );
+        tokio::pin!(http);
+        // Both listeners finish before the drain, even when one of them fails.
+        let served: super::Result<()> = {
+            #[cfg(feature = "grpc")]
+            {
+                if let Some(incoming) = grpc {
+                    let grpc = crate::writer::grpc::serve(
+                        incoming,
+                        state,
+                        super::wait_for_shutdown(stop_rx.clone()),
+                    );
+                    tokio::pin!(grpc);
+                    // Either listener stopping stops its sibling, then both are awaited.
+                    let (http_result, grpc_result) = tokio::select! {
+                        r = &mut http => {
+                            let _ = stop_tx.send(true);
+                            (r, grpc.await)
+                        }
+                        r = &mut grpc => {
+                            let _ = stop_tx.send(true);
+                            (http.await, r)
+                        }
+                    };
+                    merged(http_result, grpc_result)
+                } else {
+                    http.await.map_err(boxed)
+                }
+            }
+            #[cfg(not(feature = "grpc"))]
+            {
+                let _ = (grpc, state);
+                http.await.map_err(boxed)
+            }
+        };
+        forwarding.abort();
         tracing::info!("draining buffered spans");
-        let drained = self.writer.drain().await;
-        if let Some(ice) = self.config.sink.iceberg.as_ref() {
+        let drained = writer.drain().await;
+        if let Some(ice) = config.sink.iceberg.as_ref() {
             let budget = ice.commit_interval + std::time::Duration::from_secs(10);
             let pending = crate::writer::iceberg::committer::settle_async_commits(budget).await;
             if pending != 0 {

@@ -61,7 +61,7 @@ jobs:
           # Fail open: grep error (rc 2) runs the job rather than skipping it.
           hit() { local rc=0; grep -qE "$1" <<< "$files" || rc=$?; [ "$rc" -eq 1 ] && echo false || echo true; }
           shared='^(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/ci\.yml)$'
-          echo "rust=$(hit "$shared|^(src|tests)/")" >> "$GITHUB_OUTPUT"
+          echo "rust=$(hit "$shared|^build\.rs$|^(src|tests)/")" >> "$GITHUB_OUTPUT"
           echo "ui=$(hit "$shared|^(dashboard|src/dashboard|src/query_service|src/common)/|^src/(bin/spurdb\.rs|server/)|^tests/dashboard\.rs$")" >> "$GITHUB_OUTPUT"
 
   test:

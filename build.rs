@@ -6,6 +6,10 @@
 // C++ runtime it needs. Link those and turn on the startup registration in
 // src/query_service/duckdb_engine/prebuilt.rs.
 fn main() {
+    // rust-embed reads dashboard/dist at compile time; without these, cargo keeps the old embed.
+    // Listing build.rs keeps it watched once any rerun-if-changed is present.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=dashboard/dist");
     println!("cargo::rustc-check-cfg=cfg(duckdb_prebuilt_static)");
     println!("cargo:rerun-if-env-changed=DUCKDB_STATIC");
     println!("cargo:rerun-if-env-changed=DUCKDB_LIB_DIR");

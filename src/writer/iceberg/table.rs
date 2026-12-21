@@ -349,6 +349,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn s3_path_style_access_reaches_the_file_io_properties() {
+        use crate::common::config::{CatalogKind, IcebergConfig};
+        async fn props(name: &str, on: bool) -> std::collections::HashMap<String, String> {
+            let dir = scratch(name);
+            let cfg = IcebergConfig {
+                schema_version: crate::common::schema::SchemaVersion::V1,
+                namespace: "test".into(),
+                table: "traces".into(),
+                catalog: CatalogKind::Memory,
+                catalog_uri: None,
+                warehouse: format!("file://{}", dir.display()),
+                commit_interval: std::time::Duration::ZERO,
+                expire_interval: None,
+                expire_older_than: std::time::Duration::from_secs(86400),
+                recovery_interval: None,
+                recovery_min_age: std::time::Duration::ZERO,
+                catalog_timeout: std::time::Duration::from_secs(2),
+                commit_timeout: std::time::Duration::from_secs(2),
+                s3_path_style_access: on,
+            };
+            let catalog = crate::common::catalog::catalog_from_config(&cfg)
+                .await
+                .unwrap();
+            crate::common::catalog::ensure_namespace(catalog.as_ref(), "test")
+                .await
+                .unwrap();
+            let (_, table) = open_table(
+                catalog.as_ref(),
+                "test",
+                "traces",
+                cfg.schema_version,
+                cfg.table_location(),
+            )
+            .await
+            .unwrap();
+            let props = table.file_io().config().props().clone();
+            drop(table);
+            drop(catalog);
+            std::fs::remove_dir_all(&dir).ok();
+            props
+        }
+        let on = props("path-style-on", true).await;
+        assert_eq!(
+            on.get(iceberg::io::S3_PATH_STYLE_ACCESS)
+                .map(String::as_str),
+            Some("true")
+        );
+        let off = props("path-style-off", false).await;
+        assert!(!off.contains_key(iceberg::io::S3_PATH_STYLE_ACCESS));
+    }
+
+    #[tokio::test]
     async fn reopening_a_table_at_another_storage_path_is_refused() {
         let dir = scratch("location-mismatch");
         let catalog = catalog_in(&dir).await;

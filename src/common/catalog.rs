@@ -426,66 +426,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn s3_path_style_access_reaches_the_file_io_properties() {
-        use crate::common::config::{CatalogKind, IcebergConfig};
-        let dir = std::env::temp_dir().join(format!(
-            "spurdb-path-style-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cfg = |on| IcebergConfig {
-            schema_version: crate::common::schema::SchemaVersion::V1,
-            namespace: "test".into(),
-            table: "traces".into(),
-            catalog: CatalogKind::Memory,
-            catalog_uri: None,
-            warehouse: format!("file://{}", dir.display()),
-            commit_interval: std::time::Duration::ZERO,
-            expire_interval: None,
-            expire_older_than: std::time::Duration::from_secs(86400),
-            recovery_interval: None,
-            recovery_min_age: std::time::Duration::ZERO,
-            catalog_timeout: std::time::Duration::from_secs(2),
-            commit_timeout: std::time::Duration::from_secs(2),
-            s3_path_style_access: on,
-        };
-        let props = |on| {
-            let cfg = cfg(on);
-            let dir = dir.clone();
-            async move {
-                let catalog = catalog_from_config(&cfg).await.unwrap();
-                ensure_namespace(catalog.as_ref(), "test").await.unwrap();
-                let (_, table) = crate::writer::iceberg::table::open_table(
-                    catalog.as_ref(),
-                    "test",
-                    "traces",
-                    cfg.schema_version,
-                    cfg.table_location(),
-                )
-                .await
-                .unwrap();
-                let props = table.file_io().config().props().clone();
-                drop(table);
-                drop(catalog);
-                std::fs::remove_dir_all(&dir).ok();
-                props
-            }
-        };
-        let on = props(true).await;
-        assert_eq!(
-            on.get(iceberg::io::S3_PATH_STYLE_ACCESS)
-                .map(String::as_str),
-            Some("true")
-        );
-        let off = props(false).await;
-        assert!(!off.contains_key(iceberg::io::S3_PATH_STYLE_ACCESS));
-    }
-
-    #[tokio::test]
     async fn s3_operations_share_one_credential_load() {
         // opendal builds an operator per call; the credential must not follow it.
         assert_eq!(s3_exists_n_times(None, 20).await, 1);

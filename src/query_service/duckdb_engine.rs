@@ -683,9 +683,16 @@ impl DuckDbEngine {
 
         let mut allowed_directories = vec![allowed];
         let mut gcs_credentials = None;
+        let path_style = crate::common::config::on_off("SPURDB_S3_PATH_STYLE_ACCESS", false)
+            .map_err(engine_err)?;
         if location.starts_with("s3://") {
+            let path_style_sql = if path_style {
+                " SET GLOBAL s3_url_style = 'path';"
+            } else {
+                ""
+            };
             conn.execute_batch(&format!(
-                "INSTALL httpfs; LOAD httpfs; INSTALL aws; LOAD aws; SET GLOBAL enable_server_cert_verification = true; {S3_SECRET};"
+                "INSTALL httpfs; LOAD httpfs; INSTALL aws; LOAD aws; SET GLOBAL enable_server_cert_verification = true;{path_style_sql} {S3_SECRET};"
             ))
             .map_err(engine_err)?;
             // DuckDB 2.0 also restricts the CA bundle read used to verify S3 TLS.
@@ -861,6 +868,67 @@ impl QueryEngine for DuckDbEngine {
 mod tests {
     use super::*;
     use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    #[test]
+    fn s3_path_style_access_reaches_duckdb_only_when_on() {
+        const MARKER: &str = "SPURDB_TEST_S3_PATH_STYLE_CHILD";
+        const COMPLETED: &str = "isolated s3 path style completed";
+        if std::env::var(MARKER).is_ok() {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let engine = DuckDbEngine::new(Source::Parquet {
+                    location: "s3://bucket/prefix".into(),
+                })
+                .await
+                .unwrap();
+                let conn = engine.db.lock().unwrap().try_clone().unwrap();
+                let style: String = conn
+                    .query_row("SELECT current_setting('s3_url_style')", [], |r| r.get(0))
+                    .unwrap();
+                let want = if std::env::var("SPURDB_S3_PATH_STYLE_ACCESS").as_deref() == Ok("on") {
+                    "path"
+                } else {
+                    "vhost"
+                };
+                assert_eq!(style, want);
+            });
+            println!("{COMPLETED}");
+            return;
+        }
+        for value in [None, Some("on"), Some("off")] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "query_service::duckdb_engine::tests::s3_path_style_access_reaches_duckdb_only_when_on",
+                    "--nocapture",
+                ])
+                .env(MARKER, "1")
+                .env("SPURDB_QUERY_FILE_CACHING_ENABLED", "off")
+                .env("AWS_ACCESS_KEY_ID", "test")
+                .env("AWS_SECRET_ACCESS_KEY", "test")
+                .env("AWS_REGION", "us-east-1")
+                .env_remove("AWS_PROFILE");
+            match value {
+                Some(value) => {
+                    child.env("SPURDB_S3_PATH_STYLE_ACCESS", value);
+                }
+                None => {
+                    child.env_remove("SPURDB_S3_PATH_STYLE_ACCESS");
+                }
+            }
+            let output = child.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains(COMPLETED),
+                "{value:?}: {stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
 
     #[test]
     fn bundled_duckdb_version() {

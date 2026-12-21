@@ -41,6 +41,7 @@ fn config(tag: &str) -> IcebergConfig {
         recovery_min_age: Duration::ZERO,
         catalog_timeout: Duration::from_secs(2),
         commit_timeout: Duration::from_secs(2),
+        s3_path_style_access: false,
     }
 }
 fn worker_config() -> WorkerConfig {

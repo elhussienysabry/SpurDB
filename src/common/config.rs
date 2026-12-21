@@ -112,6 +112,8 @@ pub struct IcebergConfig {
     pub catalog_timeout: std::time::Duration,
     /// `SPURDB_ICEBERG_COMMIT_TIMEOUT_MS`: bound on each snapshot commit attempt.
     pub commit_timeout: std::time::Duration,
+    /// `SPURDB_S3_PATH_STYLE_ACCESS`: path-style URLs for S3-compatible endpoints.
+    pub s3_path_style_access: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -597,6 +599,7 @@ fn iceberg_config(location: &TableLocation) -> Result<Option<IcebergConfig>, Con
             "SPURDB_ICEBERG_COMMIT_TIMEOUT_MS",
             30_000u64,
         )?),
+        s3_path_style_access: on_off("SPURDB_S3_PATH_STYLE_ACCESS", false)?,
     }))
 }
 
@@ -1050,6 +1053,7 @@ mod tests {
             "SPURDB_WRITER_MAX_IN_FLIGHT_FILE_UPLOADS",
             "SPURDB_EXPORT_TRACES_SAMPLE_RATIO",
             "SPURDB_MULTIPART_THRESHOLD_BYTES",
+            "SPURDB_S3_PATH_STYLE_ACCESS",
         ];
         let saved: Vec<(&str, Option<String>)> =
             ALL.iter().map(|v| (*v, std::env::var(v).ok())).collect();
@@ -1596,6 +1600,35 @@ mod tests {
     }
 
     #[test]
+    fn s3_path_style_access_defaults_off_and_is_a_validated_on_off() {
+        with_env(&[], || {
+            let ice = Config::from_env(&storage()).unwrap().sink.iceberg.unwrap();
+            assert!(!ice.s3_path_style_access);
+        });
+        let on = read_env(&[
+            ("SPURDB_ICEBERG_CATALOG", "sql"),
+            ("SPURDB_S3_PATH_STYLE_ACCESS", "on"),
+        ])
+        .unwrap();
+        let ReadSource::Iceberg(ice) = on.source else {
+            panic!("want Iceberg")
+        };
+        assert!(ice.s3_path_style_access);
+        let err = with_env(&[("SPURDB_S3_PATH_STYLE_ACCESS", "sometimes")], || {
+            Config::from_env(&storage()).unwrap_err()
+        });
+        assert!(
+            err.to_string().contains("SPURDB_S3_PATH_STYLE_ACCESS"),
+            "{err}"
+        );
+        let err = read_env(&[("SPURDB_S3_PATH_STYLE_ACCESS", "sometimes")]).unwrap_err();
+        assert!(
+            err.to_string().contains("SPURDB_S3_PATH_STYLE_ACCESS"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn a_non_iceberg_out_yields_no_iceberg_block() {
         with_env(
             &[
@@ -2055,6 +2088,7 @@ mod tests {
             "SPURDB_QUERY_MAX_ROWS",
             "SPURDB_MAX_CONCURRENT_QUERIES",
             "SPURDB_QUERY_METRICS_HOST",
+            "SPURDB_S3_PATH_STYLE_ACCESS",
         ]
         .into_iter()
         .map(|k| (k, None))

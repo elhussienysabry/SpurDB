@@ -86,6 +86,8 @@ Storage credentials come from the provider's standard environment variables or w
 
 Azure URLs (`az://`, `azure://`, `abfss://`) are accepted only by the Parquet-format writer (`--services writer`). The Iceberg format and the query service do not support them.
 
+For an S3-compatible endpoint that requires path-style URLs, such as MinIO, Cloudflare R2, an on-prem object store or a local emulator, set `SPURDB_S3_PATH_STYLE_ACCESS=on` in both the writer and the query service. It defaults to `off`, which uses virtual-hosted-style URLs. The query service applies the same setting to DuckDB reads.
+
 An Iceberg catalog records a table's location when the table is created, so the storage path decides the location only for a new table. If the catalog already has a table with the same database and table name at another location, the writer and the query service refuse to start and name both locations. Start with the original `--storage-path`, or use a different `SPURDB_DATABASE_NAME`, `SPURDB_TRACE_TABLE_NAME` or catalog. This matters most with an object-store storage path, whose default SQLite catalog (`./spurdb-catalog.db`) is in the working directory and not under the storage path.
 
 ## Trace table configs

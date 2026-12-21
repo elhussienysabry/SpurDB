@@ -156,6 +156,7 @@ impl TestIcebergWriter {
             recovery_min_age: Duration::ZERO,
             expire_interval: None,
             expire_older_than: Duration::from_secs(86400),
+            s3_path_style_access: false,
         };
         let writer = Arc::new(IcebergWriter::with_catalog(&cfg, catalog).await?);
         Ok(Self {
